@@ -1,0 +1,265 @@
+name: iceland payload resume
+
+# Resumes the OPD2513 (iceland) build after the WSL2 kernel step:
+#   1. restores the kernel machine output built on WSL2 (kernel.macho, kernel.json, .config)
+#   2. creates the 128 GiB packed APFS Data seed on the macOS runner from a pre-extracted
+#      system volume template (System/Library/Templates/Data + usr/share/firmlinks + sbin/launchd),
+#      because the 10.6 GiB IPSW OS image does not fit the 14 GB runner disk
+#   3. runs "unixnu build payload" (NativeMetal GPU addon, owner trust bundle, payload FAT volume);
+#      the three IPSW trust caches come pre-extracted in the bundle (trust/*.img4), so no IPSW is opened
+#   4. runs "unixnu bootimg" with the WSL-built UEFI firmware volume and the stock device tree
+# It publishes the boot image and redacted text logs as workflow artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_url:
+        description: Kernel bundle tar.gz (kernel/, .config, SILICIUM_UEFI.fd, trust/) from a release asset
+        required: true
+      osroot_url:
+        description: osroot-template.tar.gz (macOS system volume template subset) from a release asset
+        required: true
+      xcode:
+        description: Xcode version of the macos-26 image (/Applications/Xcode_<version>.app)
+        required: true
+        default: "26.6"
+      device_repository:
+        description: Device repository as owner/name
+        required: true
+        default: UniXNU/UniXNU-iceland
+      device_ref:
+        description: Device repository ref
+        required: true
+        default: iceland-wsl-payload
+      soc_repository:
+        description: SM8850 SoC repository as owner/name (checked out as UniXNU-sm8850-common/)
+        required: true
+        default: wanwei1028/UniXNU-sm8850-common
+      soc_ref:
+        description: SoC repository ref
+        required: true
+        default: iceland-wsl-payload
+      uefi_repository:
+        description: UEFI repository as owner/name
+        required: true
+        default: UniXNU/uefi-iceland
+      uefi_ref:
+        description: UEFI repository ref
+        required: true
+        default: iceland
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iceland-payload-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  payload:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
+      UNIXNU_DEVICE: ${{ github.workspace }}/device
+      UNIXNU_UEFI: ${{ github.workspace }}/uefi-iceland
+      UNIXNU_DTB: ${{ github.workspace }}/uefi-iceland/Platforms/OnePlus/icelandPkg/FdtBlob/kaanapali-oneplus-iceland.dtb
+      WORK: out/iceland/macos-27.3-26C5035r/iceland_macos
+    steps:
+      - name: Check out UniXNU
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out the device repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.device_repository }}
+          ref: ${{ inputs.device_ref }}
+          path: device
+          token: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
+
+      - name: Check out the SoC repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.soc_repository }}
+          ref: ${{ inputs.soc_ref }}
+          path: UniXNU-sm8850-common
+          token: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
+
+      - name: Check out the UEFI repository (sources for BootShim and mkbootimg)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.uefi_repository }}
+          ref: ${{ inputs.uefi_ref }}
+          path: uefi-iceland
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+
+      - name: Install host tools
+        run: |
+          brew install llvm lld mtools dtc cmake ninja pkgconf bison rustup zstd openssl@3
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          if [ -d "$(brew --prefix rustup)/bin" ]; then
+            echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install the Rust toolchain for the NativeMetal crate (needs rust-src for -Z build-std)
+        run: |
+          set -euo pipefail
+          export PATH="$(brew --prefix rustup)/bin:$HOME/.cargo/bin:$PATH"
+          rustup set profile minimal
+          if rustup toolchain install 1.98.0 --component rust-src; then
+            rustup default 1.98.0
+          else
+            echo "1.98.0 is not published; using stable with rust-src"
+            rustup toolchain install stable --component rust-src
+            rustup default stable
+          fi
+          rustup component add rust-src || true
+          rustup toolchain list
+          rustup component list --installed
+          cargo --version && rustc --version
+
+      - name: Place the SM8550 platform kit (Adreno740 component dependency)
+        run: |
+          set -euo pipefail
+          # components.toml pins UniXNU/UniXNU-sm8550-common for the Sm8550Platform kit; the payload tree needs its
+          # source linked even though the kit is only compiled by a kernel build.
+          git init -q "$RUNNER_TEMP/sm8550"
+          git -C "$RUNNER_TEMP/sm8550" remote add origin https://github.com/UniXNU/UniXNU-sm8550-common.git
+          git -C "$RUNNER_TEMP/sm8550" fetch -q --depth=1 origin 507be685956d29a7e0f256f44547b732618c5375
+          git -C "$RUNNER_TEMP/sm8550" checkout -q FETCH_HEAD -- kits/Sm8550Platform
+          mkdir -p kits
+          cp -a "$RUNNER_TEMP/sm8550/kits/Sm8550Platform" kits/Sm8550Platform
+          ls -la kits/Sm8550Platform | head
+
+      - name: Report the runner toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          clang --version | head -n 1
+          python3 --version
+          ls -d /Applications/Xcode_*.app || true
+          df -h "$GITHUB_WORKSPACE"
+          df -h "$RUNNER_TEMP"
+
+      - name: Fetch the WSL kernel bundle and the system volume template
+        env:
+          BUNDLE_URL: ${{ inputs.bundle_url }}
+          OSROOT_URL: ${{ inputs.osroot_url }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$BUNDLE_URL"
+          echo "::add-mask::$OSROOT_URL"
+          curl -fsSL --retry 3 "$BUNDLE_URL" -o "$RUNNER_TEMP/kernel-bundle.tar.gz"
+          curl -fsSL --retry 3 "$OSROOT_URL" -o "$RUNNER_TEMP/osroot-template.tar.gz"
+          ls -lh "$RUNNER_TEMP/kernel-bundle.tar.gz" "$RUNNER_TEMP/osroot-template.tar.gz"
+          mkdir -p "$RUNNER_TEMP/bundle"
+          tar -xzf "$RUNNER_TEMP/kernel-bundle.tar.gz" -C "$RUNNER_TEMP/bundle"
+          ls -la "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/bundle/kernel" "$RUNNER_TEMP/bundle/trust"
+          sudo mkdir -p "$RUNNER_TEMP/osroot"
+          sudo tar -xzpf "$RUNNER_TEMP/osroot-template.tar.gz" -C "$RUNNER_TEMP/osroot"
+          # test -s: a zero-length launchd/firmlinks means the template was archived without its data
+          test -s "$RUNNER_TEMP/osroot/sbin/launchd"
+          test -s "$RUNNER_TEMP/osroot/usr/share/firmlinks"
+          sudo chmod 644 "$RUNNER_TEMP/osroot/usr/share/firmlinks"
+          head -c 4 "$RUNNER_TEMP/osroot/sbin/launchd" | od -An -tx1
+          find "$RUNNER_TEMP/osroot/System/Library/Templates/Data" -maxdepth 1 | wc -l
+          test "$(find "$RUNNER_TEMP/osroot/System/Library/Templates/Data" | wc -l)" -gt 10000
+          df -h "$RUNNER_TEMP"
+
+      - name: Restore the WSL kernel output and configure the work tree
+        run: |
+          set -euo pipefail
+          cp ci/iceland.local.toml unixnu.local.toml
+          ./unixnu defconfig iceland_macos_defconfig
+          mkdir -p "$WORK/kernel"
+          cp -a "$RUNNER_TEMP/bundle/kernel/." "$WORK/kernel/"
+          diff -u "$WORK/.config" "$RUNNER_TEMP/bundle/.config" || true
+          cp -a "$RUNNER_TEMP/bundle/.config" "$WORK/.config"
+          sha256sum "$WORK/kernel/kernel.macho" "$WORK/kernel/kernel.json" "$RUNNER_TEMP/bundle/SILICIUM_UEFI.fd"
+          ./unixnu status > "$RUNNER_TEMP/status.txt" 2>&1 || true
+          sed -n '1,60p' "$RUNNER_TEMP/status.txt"
+
+      - name: Create the 128 GiB Data seed (APFS, skip-setup, lab account)
+        run: |
+          set -euo pipefail
+          PYTHON="$(command -v python3)"
+          printf '{"name":"%s","password":"%s"}\n' "${UNIXNU_LAB_USER:-unixnu}" "${UNIXNU_LAB_PASSWORD:-password}" | \
+            sudo "$PYTHON" scripts/make-macos-data-seed.py "$RUNNER_TEMP/osroot" "$RUNNER_TEMP/data.dbr" \
+              --gib 128 --skip-setup --volume-uuid 0D5A03BA-A045-4978-B6C0-F38FEBD8EC96 \
+              --user-stdin --auto-login
+          ls -lh "$RUNNER_TEMP/data.dbr"
+          df -h "$RUNNER_TEMP"
+
+      - name: Build the payload (GPU addon, owner trust bundle, payload FAT volume)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_OS_ROOT: ${{ runner.temp }}/osroot
+          UNIXNU_TRUST_MODULES: ${{ runner.temp }}/bundle/trust
+        run: |
+          set -euo pipefail
+          test -n "$UNIXNU_UNIQUE_CHIP_ID"
+          ./unixnu build payload --data-ramdisk "$RUNNER_TEMP/data.dbr"
+          cat "$WORK/payload/payload.json"
+
+      - name: Pack the boot image
+        run: |
+          set -euo pipefail
+          ./unixnu bootimg --fd "$RUNNER_TEMP/bundle/SILICIUM_UEFI.fd" --dtb "$UNIXNU_DTB"
+          ls -lh "$WORK/boot/"
+          cat "$WORK/boot/boot.json" || true
+
+      - name: Upload the boot image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iceland-boot
+          path: |
+            out/iceland/macos-27.3-26C5035r/iceland_macos/boot/boot.img
+            out/iceland/macos-27.3-26C5035r/iceland_macos/boot/boot.json
+            out/iceland/macos-27.3-26C5035r/iceland_macos/payload/payload.json
+          if-no-files-found: error
+
+      - name: Collect the text logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/public-logs"
+          if [ -d "$WORK/logs" ]; then
+            cp -a "$WORK/logs/." "$RUNNER_TEMP/public-logs/" || true
+          fi
+          cp -a "$RUNNER_TEMP"/*.log "$RUNNER_TEMP/public-logs/" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/public-logs"/*.dbr
+          tar -czf "$RUNNER_TEMP/logs.tgz" -C "$RUNNER_TEMP" public-logs
+
+      - name: Upload the build logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iceland-logs
+          path: ${{ runner.temp }}/logs.tgz
+          if-no-files-found: warn
+
+      - name: Remove proprietary inputs
+        if: always()
+        run: |
+          rm -rf out/ipsw out/feeds device/.cache/firmware out/*/tree/.cache/firmware out/*/*/*/tree/.cache/firmware
+          rm -rf "$RUNNER_TEMP/osroot" "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/kernel-bundle.tar.gz" "$RUNNER_TEMP/osroot-template.tar.gz" "$RUNNER_TEMP/sm8550"
