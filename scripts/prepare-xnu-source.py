@@ -22,7 +22,24 @@ CACHE = Path(f'.cache/sources/xnu-driverkit-{TAG.removeprefix("xnu-")}.json')
 TOKEN = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
 
 
+def candidate_urls(url):
+    if any(host in url for host in ('raw.githubusercontent.com', 'codeload.github.com')):
+        return ['https://gh-proxy.com/' + url, url]
+    return [url]
+
+
 def fetch(url):
+    last = None
+    for candidate in candidate_urls(url):
+        try:
+            return fetch_once(candidate)
+        except Exception as error:
+            last = error
+            print(f'fetch fallback after {type(error).__name__}: {candidate}', flush=True)
+    raise last
+
+
+def fetch_once(url):
     request = urllib.request.Request(url, headers={'User-Agent': 'unixnu-prepare-xnu-source'})
     if TOKEN and urllib.parse.urlsplit(url).hostname in ('api.github.com', 'raw.githubusercontent.com'):
         request.add_header('Authorization', f'Bearer {TOKEN}')
@@ -96,7 +113,15 @@ def restore(entry, destination=DESTINATION, tag=TAG):
     target = destination / name
     if target.exists():
         return None
-    data = fetch(entry['download_url'])
+    blob_cache = Path('.cache/source-blobs') / entry['sha']
+    if blob_cache.is_file():
+        data = blob_cache.read_bytes()
+    else:
+        data = fetch(entry['download_url'])
+        digest_check = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+        if digest_check == entry['sha']:
+            blob_cache.parent.mkdir(parents=True, exist_ok=True)
+            blob_cache.write_bytes(data)
     digest = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
     if digest != entry['sha']:
         raise ValueError(f'Git blob hash mismatch: {entry["name"]}')

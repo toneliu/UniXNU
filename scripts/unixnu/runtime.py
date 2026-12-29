@@ -150,16 +150,46 @@ def prepare(ctx, kernel_build=False):
         request['bluetooth_component'] = str(bluetooth.path.resolve())
     if (not seed.is_file() or not trust or (want_addon and not addon) or spec.get('wifi_tool') or spec.get('bluetooth_tool') or spec.get('appsync') or
             spec.get('firmware_tools') or spec.get('fingerprint') or want_apple_auth):
-        source = Ipsw(ctx)
-        if not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or spec.get('bluetooth_tool') or spec.get('appsync') or want_apple_auth:
-            request['os_image'] = str(source.disk_image('OS'))
+        os_root = os.environ.get('UNIXNU_OS_ROOT', '').strip()
+        trust_dir = os.environ.get('UNIXNU_TRUST_MODULES', '').strip()
+        # The IPSW is opened only when something below actually needs a member of it: pre-extracted inputs let the
+        # macOS 27 native GPU addon path run on a host that has neither the multi-GiB archive nor fast Apple CDN access.
+        source = None
+
+        def ipsw():
+            nonlocal source
+            if source is None:
+                source = Ipsw(ctx)
+            return source
+
+        if os_root:
+            # A pre-extracted system volume root (System/Library/Templates/Data, usr/share/firmlinks, sbin/launchd)
+            # stands in for the multi-GiB IPSW OS disk image on hosts with limited disk. Only the macOS 27 native
+            # GPU addon path needs nothing else from the system volume.
+            if (gpu_backend != 'native' or spec.get('target') != 'macos27' or spec.get('wifi_launchd_cache')
+                    or spec.get('bluetooth_tool') or spec.get('appsync') or want_apple_auth or spec.get('firmware_tools')
+                    or spec.get('fingerprint') or spec.get('audio_tool')):
+                raise Error('UNIXNU_OS_ROOT supports only the macOS 27 native GPU addon path')
+            request['os_root'] = str(Path(os_root).expanduser().resolve())
+            request['os_image'] = ''
+        elif not seed.is_file() or (want_addon and not addon) or spec.get('wifi_launchd_cache') or spec.get('bluetooth_tool') or spec.get('appsync') or want_apple_auth:
+            request['os_image'] = str(ipsw().disk_image('OS'))
         if want_addon and not addon and spec.get('target') == 'macos27' and gpu_backend == 'm2v':
             prefixes = {'OS': '/', 'SystemOS': '/System/Cryptexes/OS', 'App': '/System/Cryptexes/App'}
-            request['prime_images'] = [dict(name=window['name'], image=str(source.disk_image(window['component'])),
+            request['prime_images'] = [dict(name=window['name'], image=str(ipsw().disk_image(window['component'])),
                                           prefix=prefixes[window['name']])
                                        for window in ctx.board['userdata']['windows']]
         if not trust:
-            request['trust_modules'] = [str(source.extract(name)) for name in spec['trust_components']]
+            if trust_dir:
+                # Trust modules extracted from the IPSW beforehand, one <component>.img4 per [payload.runtime]
+                # trust_components entry (a comma in the component name becomes an underscore).
+                directory = Path(trust_dir).expanduser().resolve()
+                request['trust_modules'] = [str(directory / (name.replace(',', '_') + '.img4')) for name in spec['trust_components']]
+                missing = [path for path in request['trust_modules'] if not Path(path).is_file()]
+                if missing:
+                    raise Error('UNIXNU_TRUST_MODULES is missing: ' + ', '.join(missing))
+            else:
+                request['trust_modules'] = [str(ipsw().extract(name)) for name in spec['trust_components']]
         request_path = out / 'request.json'
         request_path.write_text(json.dumps(request, indent=2) + '\n')
         report = out / 'generated.json'

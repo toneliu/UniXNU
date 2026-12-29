@@ -77,6 +77,10 @@ while index < len(arguments):
     elif value == '-o':
         command.extend(['-o', str(destination)])
         index += 1
+    elif value in ('-MF', '-MT', '-MQ', '-MJ'):
+        index += 1
+    elif value in ('-MD', '-MMD', '-MP'):
+        pass
     elif value == '-Xclang' and arguments[index + 1].startswith('-W'):
         index += 1
     elif not value.startswith('-W'):
@@ -84,7 +88,8 @@ while index < len(arguments):
     index += 1
 command.extend(['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                 '-Wno-c99-designator', '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
-                '-Wno-unnecessary-virtual-specifier', '-I', str(ROOT / '.cache/xnu-work/osfmk')])
+                '-Wno-unnecessary-virtual-specifier', '-Wno-missing-designated-field-initializers',
+                '-Wno-unused-but-set-global', '-Wno-overloaded-virtual', '-I', str(ROOT / '.cache/xnu-work/osfmk')])
 if component in ('NativeVirtioBlock', 'NativeRamBlock', 'NativeUfs'):
     command += ['-I', str(ROOT / 'build/storage-abi/include')]
     if args.verified_root:

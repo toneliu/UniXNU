@@ -110,6 +110,17 @@ def make_prime_list(request, work, os_root):
     return output
 
 
+@contextlib.contextmanager
+def os_root_or_mount(request, work):
+    """The system volume root: the pre-extracted UNIXNU_OS_ROOT directory/request os_root, or the mounted IPSW OS image."""
+    root = request.get('os_root')
+    if root:
+        yield Path(root)
+        return
+    with os_mount(request['os_image'], work) as mount:
+        yield mount
+
+
 def resolve_pagesize(request=None):
     raw = (request.get('page_size') if isinstance(request, dict) else None) or os.environ.get('UNIXNU_PAGE_SIZE', '4096')
     size = int(raw)
@@ -527,7 +538,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='prepare-', dir=out) as td:
         work = Path(td)
         if not seed.is_file() or (addon is None and want_addon):
-            with os_mount(request['os_image'], work) as mount:
+            with os_root_or_mount(request, work) as mount:
                 if not seed.is_file():
                     if not request['init_data']:
                         raise SystemExit('refuse to generate Data without --init-data')
@@ -593,7 +604,7 @@ def main():
             bluetooth = work / 'bluetooth'
             mount_work = work / 'bluetooth-os'
             mount_work.mkdir()
-            with os_mount(request['os_image'], mount_work) as mount:
+            with os_root_or_mount(request, mount_work) as mount:
                 component = request.get('bluetooth_component')
                 run(sys.executable, Path(request['device']) / request['bluetooth_tool'],
                     bluetooth, request['bluetooth_target'], '--os-root', mount,
@@ -642,7 +653,7 @@ def main():
                             shutil.copy2(plist_file, merged_daemons / plist_file.name)
                 cache_work = work / 'launchd-cache'
                 cache_work.mkdir()
-                with os_mount(request['os_image'], cache_work) as mount:
+                with os_root_or_mount(request, cache_work) as mount:
                     cache_report = merge_launchd_cache(mount / 'System/Library/xpc/launchd.plist',
                         merged_daemons, wifi / 'xpc/launchd.plist', request.get('launchd_job_environment'),
                         bluetooth_report['launchd_job_overrides'] if bluetooth_report else None)
@@ -665,7 +676,7 @@ def main():
             cache_work = work / 'bluetooth-cache'
             cache_work.mkdir()
             cache = work / 'bluetooth-xpc/launchd.plist'
-            with os_mount(request['os_image'], cache_work) as mount:
+            with os_root_or_mount(request, cache_work) as mount:
                 cache_report = merge_launchd_cache(mount / 'System/Library/xpc/launchd.plist',
                     daemons, cache, request.get('launchd_job_environment'),
                     bluetooth_report['launchd_job_overrides'] if bluetooth_report else None)
@@ -698,7 +709,7 @@ def main():
             appsync = work / 'appsync'
             mount_work = work / 'appsync-os'
             mount_work.mkdir()
-            with os_mount(request['os_image'], mount_work) as mount:
+            with os_root_or_mount(request, mount_work) as mount:
                 script('appsync/build.py', '--os-root', mount, '--output', appsync, '--pagesize', str(pagesize))
             appsync_report = json.loads((appsync / 'report.json').read_text())
             directories = [arg for prefix, directory in appsync_report['directories'].items()

@@ -87,6 +87,20 @@ def rewrite_sources():
         tool.write_text(text)
         info('patched SETUP/kextsymboltool/kextsymboltool.c: lseek() on /dev/null is not a write error')
 
+    # OS_PTRAUTH_SIGNED_PTR_AUTH_NULL uses Apple clang's 4th __ptrauth argument
+    # ("authenticates-null-values"), which upstream clang rejects (1-3 arguments).
+    # The 3-argument form signs/authenticates with the same key and discriminator.
+    auth_null_4 = '#define OS_PTRAUTH_SIGNED_PTR_AUTH_NULL(type) __ptrauth(ptrauth_key_process_independent_data, 1, ptrauth_string_discriminator(type), "authenticates-null-values")'
+    auth_null_3 = '#define OS_PTRAUTH_SIGNED_PTR_AUTH_NULL(type) __ptrauth(ptrauth_key_process_independent_data, 1, ptrauth_string_discriminator(type))'
+    for rel in ('libkern/os/base.h', 'iokit/IOKit/IOCircularDataQueueImplementation.h'):
+        header = XNU / rel
+        if not header.is_file():
+            continue
+        text = header.read_text()
+        if auth_null_4 in text:
+            header.write_text(text.replace(auth_null_4, auth_null_3))
+            info(f'patched {rel}: 3-argument __ptrauth for OS_PTRAUTH_SIGNED_PTR_AUTH_NULL')
+
     (FAKEROOT / 'usr/include').mkdir(parents=True, exist_ok=True)
     shutil.copyfile(HERE / 'TargetConditionals.h', FAKEROOT / 'usr/include/TargetConditionals.h')
 

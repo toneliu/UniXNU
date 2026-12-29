@@ -68,15 +68,15 @@
 ../../../../../patches/xnu-12377/native-rodata-segment.patch
 ../../../../../patches/xnu-12377/native-modload-lock-order.patch
 ../../../../../patches/xnu-12377/native-union-readdir-eof.patch
-../../../../../patches/xnu-12377/arm64-ccidx-cache-info.patch
+# ../../../../../patches/xnu-12377/arm64-ccidx-cache-info.patch  # excluded: superseded/conflicts with sm8850 iceland device patches
 ../../../../../patches/xnu-12377/arm64-pmap-remove-batch.patch
-../../../../../patches/xnu-12377/arm64e-workloop-active-eventsource.patch
+# ../../../../../patches/xnu-12377/arm64e-workloop-active-eventsource.patch  # excluded: superseded/conflicts with sm8850 iceland device patches
 ../../../../../patches/xnu-12377/arm64-hotpath-cache-idle.patch
 ../../../../../patches/xnu-12377/arm64-memorystatus-idle-warn.patch
 ../../../../../patches/xnu-12377/arm64-ui-critical-tg-ageout.patch
-../../../../../patches/xnu-12377/arm64-bcm2837-16k-option.patch
+# ../../../../../patches/xnu-12377/arm64-bcm2837-16k-option.patch  # excluded: superseded/conflicts with sm8850 iceland device patches
 ../../../../../patches/xnu-12377/bindfs-stable-fsid-uuid-and-ls-store-persist.patch
-../../../../../patches/xnu-12377/native-wifi-association-event.patch
+# ../../../../../patches/xnu-12377/native-wifi-association-event.patch  # excluded: superseded/conflicts with sm8850 iceland device patches
 ../../../../../patches/xnu-12377/native-non-cprotect-compat.patch
 ../../../../../patches/xnu-12377/native-ktrace-bg-policy.patch
 ../../../../../patches/xnu-12377/arm64-connectivity-tg-isolation.patch
