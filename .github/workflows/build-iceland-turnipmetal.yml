@@ -26,7 +26,7 @@ jobs:
     name: Build TurnipMetal v1.1.0 + 0001-wuji.patch (Adreno 840)
     # Use macos-26-intel (same default as iceland-payload.yml; macos-26 arm64 frequently queues out).
     runs-on: macos-26-intel
-    timeout-minutes: 55
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

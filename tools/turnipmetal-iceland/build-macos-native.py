@@ -530,8 +530,9 @@ def verify_macho(path: Path, expected_symbol: str | None = None) -> dict:
     if 'arm64e' not in archs.split():
         raise SystemExit(f'{path}: expected arm64e arch, got {archs!r}')
     otool = output_of('otool', '-L', path)
+    deps = '\n'.join(otool.splitlines()[1:])  # skip header line containing input binary path
     for bad in ('/opt/homebrew', '/usr/local', '/Users/'):
-        if bad in otool:
+        if bad in deps:
             raise SystemExit(f'{path}: forbidden host path {bad!r} in otool -L:\n{otool}')
     if expected_symbol:
         nm_out = output_of('nm', '-gU', path)
