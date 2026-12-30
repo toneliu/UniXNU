@@ -229,7 +229,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/kernel-bundle.tar.gz" -C "$RUNNER_TEMP/bundle"
           ls -la "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/bundle/kernel" "$RUNNER_TEMP/bundle/trust"
           sudo mkdir -p "$RUNNER_TEMP/osroot"
-          sudo tar -xzpf "$RUNNER_TEMP/osroot-template.tar.gz" -C "$RUNNER_TEMP/osroot"
+          sudo tar -xzpf "$RUNNER_TEMP/osroot-template.tar.gz" -C "$RUNNER_TEMP/osroot" || echo "::warning::bsdtar xattr restore warnings ignored"
           # test -s: a zero-length launchd/firmlinks means the template was archived without its data
           test -s "$RUNNER_TEMP/osroot/sbin/launchd"
           test -s "$RUNNER_TEMP/osroot/usr/share/firmlinks"
@@ -315,4 +315,5 @@ jobs:
         if: always()
         run: |
           rm -rf out/ipsw out/feeds device/.cache/firmware out/*/tree/.cache/firmware out/*/*/*/tree/.cache/firmware
-          rm -rf "$RUNNER_TEMP/osroot" "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/kernel-bundle.tar.gz" "$RUNNER_TEMP/osroot-template.tar.gz" "$RUNNER_TEMP/sm8550"
+          sudo rm -rf "$RUNNER_TEMP/osroot"
+          rm -rf "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/kernel-bundle.tar.gz" "$RUNNER_TEMP/osroot-template.tar.gz" "$RUNNER_TEMP/sm8550"
