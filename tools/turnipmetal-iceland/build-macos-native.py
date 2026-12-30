@@ -337,6 +337,41 @@ def build_llvm_libs(work: Path, cache: Path, sdk: str, clang: str, clangxx: str,
             run('tar', '-xJf', arc, '-C', tree, '--strip-components=1')
             stamp.write_text(sha)
 
+    if not tblgen:
+        native_build = work / 'llvm-native-build'
+        native_opts = dict(
+            CMAKE_BUILD_TYPE='Release',
+            CMAKE_C_COMPILER=clang,
+            CMAKE_CXX_COMPILER=clangxx,
+            CMAKE_ASM_COMPILER=clang,
+            LLVM_TARGETS_TO_BUILD='',
+            LLVM_BUILD_TOOLS='OFF',
+            LLVM_INCLUDE_TESTS='OFF',
+            LLVM_INCLUDE_UTILS='OFF',
+            LLVM_INCLUDE_EXAMPLES='OFF',
+            LLVM_INCLUDE_BENCHMARKS='OFF',
+            LLVM_INCLUDE_DOCS='OFF',
+            LLVM_ENABLE_ZLIB='OFF',
+            LLVM_ENABLE_ZSTD='OFF',
+            LLVM_ENABLE_LIBXML2='OFF',
+            LLVM_ENABLE_LIBEDIT='OFF',
+            LLVM_ENABLE_LIBPFM='OFF',
+            LLVM_ENABLE_ASSERTIONS='OFF',
+            LLVM_ENABLE_CRASH_OVERRIDES='OFF',
+            LLVM_ENABLE_BACKTRACES='OFF',
+        )
+        native_stamp = native_build / '.options'
+        native_wanted = '\n'.join(f'{k}={v}' for k, v in sorted(native_opts.items()))
+        if not native_stamp.is_file() or native_stamp.read_text() != native_wanted:
+            shutil.rmtree(native_build, ignore_errors=True)
+            native_build.mkdir(parents=True)
+            run('cmake', '-G', 'Ninja', '-S', src_root / 'llvm', '-B', native_build,
+                *(f'-D{k}={v}' for k, v in native_opts.items()))
+            native_stamp.write_text(native_wanted)
+        run('ninja', '-C', native_build, f'-j{jobs}', 'llvm-tblgen', 'llvm-min-tblgen')
+        tblgen = native_build / 'bin/llvm-tblgen'
+        print(f'[llvm] built host TableGen: {tblgen}', flush=True)
+
     target_flags = ['-target', 'arm64e-apple-macos26.0', '-isysroot', sdk, '-fstack-protector-strong']
     build = work / 'llvm-build'
     opts = dict(
@@ -352,7 +387,7 @@ def build_llvm_libs(work: Path, cache: Path, sdk: str, clang: str, clangxx: str,
         CMAKE_RANLIB=ranlib,
         CMAKE_C_FLAGS=shlex.join(target_flags),
         CMAKE_CXX_FLAGS=shlex.join(target_flags),
-        CMAKE_TRY_COMPILE_TARGET_TYPE='STATIC_LIBRARY',
+        HAVE_LIBRT='OFF',
         LLVM_HOST_TRIPLE='arm64e-apple-darwin25',
         LLVM_TARGETS_TO_BUILD='',
         LLVM_BUILD_TOOLS='OFF',
@@ -369,13 +404,12 @@ def build_llvm_libs(work: Path, cache: Path, sdk: str, clang: str, clangxx: str,
         LLVM_ENABLE_ASSERTIONS='OFF',
         LLVM_ENABLE_CRASH_OVERRIDES='OFF',
         LLVM_ENABLE_BACKTRACES='OFF',
+        LLVM_TABLEGEN=str(tblgen),
+        LLVM_NATIVE_TOOL_DIR=str(tblgen.parent),
     )
     if ccache:
         opts['CMAKE_C_COMPILER_LAUNCHER'] = ccache
         opts['CMAKE_CXX_COMPILER_LAUNCHER'] = ccache
-    if tblgen:
-        opts['LLVM_TABLEGEN'] = str(tblgen)
-        opts['LLVM_NATIVE_TOOL_DIR'] = str(tblgen.parent)
 
     stamp = build / '.options'
     wanted = '\n'.join(f'{k}={v}' for k, v in sorted(opts.items()))
