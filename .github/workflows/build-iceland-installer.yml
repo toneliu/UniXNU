@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+name: Build iceland Phase 2A installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/iceland-installer
+
+jobs:
+  ui-and-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld ninja-build binutils-aarch64-linux-gnu qemu-user-static \
+            python3-cryptography liblzfse1 dpkg
+
+      - name: Run Python unit tests
+        run: |
+          python3 -m unittest discover -s boot/menu -p 'test_*.py' -v
+          python3 -m unittest tools/installer/test_iceland_installer.py -v
+
+      - name: Cache pinned UI inputs
+        uses: actions/cache@v4
+        with:
+          path: build/inputs
+          key: iceland-ui-inputs-${{ hashFiles('pins/installer-ui.lock.toml') }}
+
+      - name: Run LVGL UI headless protocol tests (ASan + UBSan)
+        run: |
+          python3 boot/installer/ui/test-protocol build/ui-test build/inputs
+
+      - name: Render UI preview PNGs
+        run: |
+          python3 boot/installer/ui/render_previews.py \
+            build/ui-test/host/iceland-installer-ui \
+            build/inputs/NotoSansCJKsc-Regular.otf \
+            build/previews
+
+      - name: Cross-compile static ARM64 LVGL UI
+        run: |
+          python3 boot/installer/ui/build --arm64 --inputs build/inputs build/ui-arm64
+          llvm-readelf -h build/ui-arm64/iceland-installer-ui | grep -E 'Class:|Machine:|Type:'
+          qemu-aarch64-static build/ui-arm64/iceland-installer-ui --help 2>&1 | grep -q 'usage: iceland-installer-ui'
+
+      - name: Upload UI ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iceland-ui-arm64
+          path: |
+            build/ui-arm64/iceland-installer-ui
+            build/ui-arm64/NotoSansCJKsc-Regular.otf
+            build/ui-arm64/licenses/
+
+      - name: Upload UI preview PNGs
+        uses: actions/upload-artifact@v4
+        with:
+          name: iceland-ui-previews
+          path: build/previews/*.png
+
+  kernel-and-installer-img:
+    needs: ui-and-tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install kernel & initramfs dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu clang lld llvm \
+            bc bison flex libssl-dev libelf-dev device-tree-compiler \
+            qemu-user-static cpio xz-utils dpkg
+
+      - name: Download UI ARM64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: iceland-ui-arm64
+          path: build/ui-arm64
+
+      - name: Cache pinned installer debs
+        uses: actions/cache@v4
+        with:
+          path: build/deb-inputs
+          key: iceland-installer-debs-${{ hashFiles('pins/installer.lock.toml') }}
+
+      - name: Clone Linux v7.4 (shallow)
+        run: |
+          git clone --depth 1 --branch v7.4 https://github.com/torvalds/linux.git linux
+
+      - name: Add OPD2513 installer DTS
+        run: |
+          cp boards/iceland/iceland-installer.dts linux/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+          echo 'dtb-$(CONFIG_ARCH_QCOM) += kaanapali-oneplus-iceland.dtb' >> linux/arch/arm64/boot/dts/qcom/Makefile
+
+      - name: Configure and build Linux v7.4 Image and DTB
+        run: |
+          make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            linux/scripts/kconfig/merge_config.sh -m -O linux linux/.config boards/iceland/installer_defconfig.fragment
+          make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -C linux -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            Image qcom/kaanapali-oneplus-iceland.dtb
+          ls -lh linux/arch/arm64/boot/Image linux/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dtb
+
+      - name: Pack iceland-installer.img and run qemu smoke checks
+        run: |
+          chmod +x build/ui-arm64/iceland-installer-ui
+          python3 tools/installer/build_installer_img.py \
+            --kernel linux/arch/arm64/boot/Image \
+            --dtb linux/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dtb \
+            --ui-dir build/ui-arm64 \
+            --inputs build/deb-inputs \
+            --output build/installer-out
+          sha256sum build/installer-out/iceland-installer.img
+
+      - name: Upload iceland-installer-img artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iceland-installer-img
+          path: |
+            build/installer-out/iceland-installer.img
+            build/installer-out/build.json
+            build/installer-out/initramfs.list
+            build/installer-out/esp/

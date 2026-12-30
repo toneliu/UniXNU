@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Framebuffer / GOP geometry for OnePlus Pad 3 Pro (OPD2513 / iceland)
+# Dual-DSI panel 3392x2400, splash_region verified from live OPD2513 DTB.
+
+[gop]
+width = 3392
+height = 2400
+stride_bytes = 13568
+pixels_per_scan_line = 3392
+bits_per_pixel = 32
+format = "a8r8g8b8"
+framebuffer_base = 0xFC800000
+framebuffer_size = 0x2B00000

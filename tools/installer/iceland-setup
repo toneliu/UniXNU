@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Launcher for the OnePlus Pad 3 Pro (OPD2513) on-tablet installer UI server."""
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import setup_server  # noqa: E402
+
+if __name__ == '__main__':
+    setup_server.run_ui_loop()

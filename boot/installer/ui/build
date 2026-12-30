@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Self-contained build script for the OnePlus Pad 3 Pro (OPD2513) LVGL touch installer UI.
+
+Usage:
+  build --host [--inputs DIR] OUTDIR     Build headless host binary (OUTDIR/host/iceland-installer-ui)
+  build --arm64 [--inputs DIR] OUTDIR    Cross-compile static ARM64 binary (OUTDIR/iceland-installer-ui)
+"""
+import argparse
+import hashlib
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tomllib
+import urllib.request
+import zipfile
+
+UI = Path(__file__).resolve().parent
+REPO = UI.parents[2]
+LOCK = tomllib.loads((REPO / 'pins/installer-ui.lock.toml').read_text())
+LVGL = f'lvgl-v{LOCK["lvgl"]["version"]}-lite'
+FONT = 'NotoSansCJKsc-Regular.otf'
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def stage_file(pin, inputs_dir, dest):
+    if dest.is_file() and sha256_file(dest) == pin['sha256']:
+        return dest
+    inputs_dir.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + '.part')
+    print(f'fetching {pin["filename"]}...', flush=True)
+    req = urllib.request.Request(pin['url'], headers={'User-Agent': 'onepluspad-3pro-installer-build'})
+    with urllib.request.urlopen(req, timeout=180) as resp, open(tmp, 'wb') as out:
+        shutil.copyfileobj(resp, out)
+    got = sha256_file(tmp)
+    if got != pin['sha256']:
+        tmp.unlink(missing_ok=True)
+        raise SystemExit(f'SHA-256 mismatch for {pin["filename"]}: expected {pin["sha256"]}, got {got}')
+    tmp.replace(dest)
+    return dest
+
+
+def extract_deb(deb_path, out_root):
+    out_root.mkdir(parents=True, exist_ok=True)
+    if shutil.which('dpkg-deb'):
+        subprocess.run(['dpkg-deb', '-x', str(deb_path), str(out_root)], check=True)
+        return
+    # Pure-Python ar + tar extraction fallback
+    data = Path(deb_path).read_bytes()
+    if data[:8] != b'!<arch>\n':
+        raise ValueError(f'{deb_path}: not a valid ar/deb archive')
+    pos = 8
+    while pos + 60 <= len(data):
+        hdr = data[pos:pos + 60]
+        name = hdr[:16].decode('ascii').strip().rstrip('/')
+        size = int(hdr[48:58].decode('ascii').strip())
+        pos += 60
+        body = data[pos:pos + size]
+        pos += size + (size & 1)
+        if name.startswith('data.tar'):
+            mode = 'r:xz' if name.endswith('.xz') else 'r:gz' if name.endswith('.gz') else 'r:bz2' if name.endswith('.bz2') else 'r:*'
+            if name.endswith('.zst'):
+                raw = subprocess.check_output(['zstd', '-d', '-c'], input=body)
+                with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as tf:
+                    tf.extractall(out_root)
+            else:
+                with tarfile.open(fileobj=io.BytesIO(body), mode=mode) as tf:
+                    tf.extractall(out_root)
+            return
+    raise ValueError(f'{deb_path}: missing data.tar member')
+
+
+def prepare(out, inputs, with_sysroot):
+    inputs.mkdir(parents=True, exist_ok=True)
+    pins = [LOCK['lvgl'], *LOCK['cjson'], *LOCK['font']]
+    if with_sysroot:
+        pins += list(LOCK['deb'])
+    for pin in pins:
+        stage_file(pin, inputs, inputs / pin['filename'])
+    src = out / 'src'
+    stamp = src / '.stamp'
+    key = '\n'.join(p['sha256'] for p in pins)
+    if not stamp.is_file() or stamp.read_text() != key:
+        shutil.rmtree(src, ignore_errors=True)
+        src.mkdir(parents=True)
+        with zipfile.ZipFile(inputs / LOCK['lvgl']['filename']) as z:
+            z.extractall(src)
+        (src / 'cjson').mkdir()
+        for name in ('cJSON.c', 'cJSON.h'):
+            shutil.copyfile(inputs / name, src / 'cjson' / name)
+        if with_sysroot:
+            for deb in LOCK['deb']:
+                extract_deb(inputs / deb['filename'], src / 'sysroot')
+        stamp.write_text(key)
+
+
+def write_ninja(obj, src, ui, cc, cflags, ldflags):
+    lvgl = src / LVGL
+    sources = sorted((lvgl / 'src').rglob('*.c'))
+    sources += [src / 'cjson/cJSON.c', ui / 'main.c', ui / 'ui.c']
+    flags = (f'-std=gnu11 -O2 -g0 -ffunction-sections -fdata-sections -DLV_CONF_INCLUDE_SIMPLE '
+             f'-I{ui} -I{lvgl} -I{src / "cjson"} {cflags}')
+    lines = [
+        f'rule cc\n  command = {cc} {flags} -MD -MF $out.d -c $in -o $out\n  depfile = $out.d\n',
+        f'rule link\n  command = {cc} -o $out $in {ldflags}\n',
+    ]
+    objs = []
+    for i, source in enumerate(sources):
+        o = f'o/{i:04d}-{source.stem}.o'
+        objs.append(o)
+        lines.append(f'build {o}: cc {source}\n')
+    lines.append(f'build iceland-installer-ui: link {" ".join(objs)}\n')
+    obj.mkdir(parents=True, exist_ok=True)
+    (obj / 'build.ninja').write_text(''.join(lines))
+
+
+def build_arm64(out, inputs):
+    prepare(out, inputs, with_sysroot=True)
+    obj = out / 'obj-arm64'
+    sysroot = out / 'src/sysroot'
+    cc = os.environ.get('ARM64_CC', f'clang --target=aarch64-linux-gnu --sysroot={sysroot}')
+    write_ninja(
+        obj, out / 'src', UI, cc,
+        f'-DICELAND_UI_DEVICE -ffile-prefix-map={out}= -ffile-prefix-map={UI}=',
+        '-static -fuse-ld=lld -Wl,--gc-sections -Wl,-s -Wl,--build-id=none -lm -lpthread',
+    )
+    jobs = str(max(1, min(int(os.environ.get('ICELAND_BUILD_JOBS') or (os.cpu_count() or 2)), 8)))
+    subprocess.run(['ninja', '-C', str(obj), '-j', jobs], check=True)
+    shutil.copy2(obj / 'iceland-installer-ui', out / 'iceland-installer-ui')
+    shutil.copyfile(inputs / FONT, out / FONT)
+    notices = out / 'licenses'
+    notices.mkdir(exist_ok=True)
+    shutil.copyfile(out / 'src' / LVGL / 'LICENCE.txt', notices / 'LVGL-LICENCE.txt')
+    shutil.copyfile(inputs / 'cJSON-LICENSE', notices / 'cJSON-LICENSE')
+    shutil.copyfile(inputs / 'NotoSansCJK-LICENSE', notices / 'NotoSansCJK-LICENSE')
+    print(out / 'iceland-installer-ui')
+
+
+def build_host(out, inputs):
+    prepare(out, inputs, with_sysroot=False)
+    obj = out / 'obj-host'
+    write_ninja(obj, out / 'src', UI, os.environ.get('CC', 'cc'), '', '-Wl,--gc-sections -lm -lpthread')
+    jobs = str(max(1, min(int(os.environ.get('ICELAND_BUILD_JOBS') or (os.cpu_count() or 2)), 8)))
+    subprocess.run(['ninja', '-C', str(obj), '-j', jobs], check=True)
+    (out / 'host').mkdir(exist_ok=True)
+    shutil.copy2(obj / 'iceland-installer-ui', out / 'host/iceland-installer-ui')
+    print(out / 'host/iceland-installer-ui')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--host', action='store_true')
+    mode.add_argument('--arm64', action='store_true')
+    parser.add_argument('--inputs', type=Path)
+    parser.add_argument('outdir', type=Path)
+    args = parser.parse_args()
+    out = args.outdir.resolve()
+    inputs = (args.inputs or out / 'inputs').resolve()
+    (build_host if args.host else build_arm64)(out, inputs)
+
+
+if __name__ == '__main__':
+    main()

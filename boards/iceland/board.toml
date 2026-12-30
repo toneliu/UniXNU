@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Board configuration for OnePlus Pad 3 Pro (OPD2513 / OP6547L1, codename: iceland)
+# Target hardware baseline: 16 GB LPDDR5X RAM + 512 GB UFS 4.1 (SM8850P / kaanapali)
+
+[project]
+name = "onepluspad-3pro-macos"
+product_zh = "一加平板 3 Pro"
+product_en = "OnePlus Pad 3 Pro"
+model = "OPD2513"
+codename = "iceland"
+os_profile = "macos-27.3-26C5035r"
+
+[display]
+width = 3392
+height = 2400
+fb_base = 0xFC800000
+fb_size = 0x2B00000
+stride = 13568
+format = "a8r8g8b8"
+
+[adt.product.string]
+product-name = "OnePlus Pad 3 Pro"
+product-soc-name = "Snapdragon 8 Elite Gen 5"
+
+[installer]
+disk = "/dev/disk/internal"
+sector_bytes = 4096
+# Verified from UniXNU-iceland IcelandBootBSwitch.c (SDA_TOTAL_SECS) for 16GB+512GB OPD2513
+disk_sectors = 124444672
+last_usable_lba = 124444666
+alignment_bytes = 8388608
+android_gib = 16
+linux_root_gib = 60
+# Matches OPD_UNIXNU_MIN_SECTORS (140 GiB) in iceland-dynamic-unixnu-gpt.patch
+macos_gib = 140
+macos_esp_gib = 1
+macos_nvram_mib = 8
+macos_partition_name = "unixnu"
+esp_partition_name = "macos_esp"
+nvram_partition_name = "macos_nvram"
+linux_rootfs_name = "linux_rootfs"
+usb_vendor = "0x1d6b"
+usb_product = "0x0104"
+# FAIL-CLOSED SAFETY GUARD:
+# Do NOT set protected_prefix_verified = true until a real OPD2513 read-only
+# `sgdisk --print /dev/block/sda` + `sgdisk --info=N` dump has been captured
+# and recorded in [[installer.protected]] below.
+# Known reference partition from UniXNU-iceland: rawdump = LBA 49736..115271.
+protected_prefix_verified = false
+known_rawdump_first_lba = 49736
+known_rawdump_last_lba = 115271
+
+[boot]
+# boot_a / boot_b exact partition size: 96 MiB
+boot_bytes = 0x6000000
+# SAFETY: sdam@7100 offset 0x50 is OCCUPIED by bob1-off-mode-enable on OPD2513!
+# Never enable SDAM writes until OPD2513 SDAM offsets are verified on real hardware.
+sdam_write_enabled = false
+# Verified from live OPD2513 DTB (kaanapali-oneplus-iceland.dtb)
+socs = [
+  [0x295, 0x10000],
+  [0x295, 0x20000],
+  [0x1000295, 0x10000],
+  [0x1000295, 0x20000],
+  [0x294, 0x10000],
+  [0x294, 0x20000],
+  [0x1000294, 0x10000],
+  [0x1000294, 0x20000],
+]
+board_id = [0x8, 0x0]
+
+[boot.firmware]
+# Verified from live OPD2513 DTB (/reserved-memory/splash_region and /soc/qcom_ramoops)
+splash_base = 0xFC800000
+splash_size = 0x2B00000
+ramoops_pmsg_size = 0x200000
+ramoops_console_size = 0x40000
+ramoops_total_size = 0x240000

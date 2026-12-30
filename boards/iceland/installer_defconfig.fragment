@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Minimal Linux v7.4 arm64 config fragment for OnePlus Pad 3 Pro (OPD2513 / iceland)
+# Phase 2A RAM installer kernel: SimpleFB + UFS 4.1 + DWC3 USB CDC-ACM + SPMI/Keys + Pstore + Ext4/VFAT.
+# Wireless (ath12k) is built as a module for Phase 2B firmware packaging.
+
+# Config visibility for diagnostics and future module matching
+CONFIG_IKCONFIG=y
+CONFIG_IKCONFIG_PROC=y
+
+# Initramfs compression & tmpfs/devtmpfs
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+CONFIG_RD_XZ=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_TMPFS=y
+
+# Splash framebuffer console (3392x2400 @ 0xFC800000)
+CONFIG_FB=y
+CONFIG_FB_SIMPLE=y
+CONFIG_DRM_SIMPLEDRM=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_VT=y
+CONFIG_VT_CONSOLE=y
+
+# Storage: Qualcomm SM8850P / kaanapali UFS 4.1
+CONFIG_SCSI_UFSHCD=y
+CONFIG_SCSI_UFSHCD_PLATFORM=y
+CONFIG_SCSI_UFSHCD_QCOM=y
+CONFIG_PHY_QCOM_QMP_UFS=y
+CONFIG_BLK_DEV_LOOP=y
+
+# USB gadget (CDC-ACM installer-server over /dev/ttyGS0)
+CONFIG_USB_DWC3=y
+CONFIG_USB_DWC3_QCOM=y
+CONFIG_USB_GADGET=y
+CONFIG_USB_CONFIGFS=y
+CONFIG_USB_CONFIGFS_ACM=y
+CONFIG_USB_U_SERIAL=y
+CONFIG_USB_F_ACM=y
+CONFIG_PHY_QCOM_QMP_USB=y
+CONFIG_PHY_QCOM_EUSB2_REPEATER=y
+CONFIG_PHY_QCOM_SNPS_EUSB2=y
+
+# SPMI, PMIC SDAM (read-only by default in Phase 2A), buttons, watchdog, ramoops
+CONFIG_SPMI_MSM_PMIC_ARB=y
+CONFIG_NVMEM_QCOM_SPMI_SDAM=y
+CONFIG_INPUT_PM8941_PWRKEY=y
+CONFIG_KEYBOARD_GPIO=y
+CONFIG_QCOM_WDT=y
+CONFIG_PSTORE=y
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_RAM=y
+
+# Filesystems for ESP / scratch / Linux root inspection
+CONFIG_EXT4_FS=y
+CONFIG_VFAT_FS=y
+CONFIG_FAT_FS=y
+CONFIG_MSDOS_FS=y
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+CONFIG_NLS_UTF8=y
+
+# QUP GENI SPI (for Phase 2B NT36536 touch bring-up)
+CONFIG_SPI_QCOM_GENI=y
+
+# Wi-Fi stack (Phase 2B WCN7860 ath12k module)
+CONFIG_CFG80211=y
+CONFIG_MAC80211=y
+CONFIG_ATH12K=m

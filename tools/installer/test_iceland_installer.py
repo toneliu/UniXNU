@@ -1,0 +1,179 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Host unit tests for OnePlus Pad 3 Pro (OPD2513 / iceland) Phase 2A installer."""
+import hashlib
+import importlib.util
+import io
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+import zlib
+
+REPO = Path(__file__).resolve().parents[2]
+INST = REPO / 'tools/installer'
+sys.path.insert(0, str(INST))
+import layout  # noqa: E402
+import apple_aea  # noqa: E402
+import shngroot_assemble  # noqa: E402
+import setup_server  # noqa: E402
+import build_installer_img  # noqa: E402
+
+SYNTHETIC_SGDISK = """Disk /dev/sda: 124444672 sectors, 474.7 GiB
+Sector size (logical/physical): 4096/4096 bytes
+Disk identifier (GUID): 11111111-2222-3333-4444-555555555555
+Partition table holds up to 128 entries
+Main partition table begins at sector 2 and ends at sector 5
+First usable sector is 6, last usable sector is 124444666
+Partitions will be aligned on 2048-sector boundaries
+Total free space is 0 sectors (0 bytes)
+
+Number  Start (sector)    End (sector)  Size       Code  Name
+   1               6               7   8.0 KiB     FFFF  ssd
+  11           49736          115271   256.0 MiB   FFFF  rawdump
+  14          369388         3617585   12.4 GiB    FFFF  super
+  15         3617586       124444666   460.9 GiB   FFFF  userdata
+"""
+
+
+class TestIcelandLayout(unittest.TestCase):
+    def test_parse_and_all_four_layouts(self):
+        table = layout.parse(SYNTHETIC_SGDISK)
+        self.assertEqual(table.sectors, 124444672)
+        self.assertEqual(table.last_usable, 124444666)
+        self.assertEqual(table.part('rawdump').first, 49736)
+        self.assertEqual(table.part('rawdump').last, 115271)
+
+        for name in ('macos', 'android-macos', 'linux-macos', 'android-linux-macos'):
+            parts = layout.plan(table, name)
+            self.assertEqual(parts[-1].name, 'unixnu')
+            self.assertGreaterEqual(parts[-1].size_bytes, 140 * layout.GIB)
+            for p in parts:
+                self.assertEqual(p.first % layout.ALIGN, 0, f'{p.name} not 8 MiB aligned')
+            for a, b in zip(parts, parts[1:]):
+                self.assertLess(a.last, b.first)
+
+    def test_commands_fail_closed_unverified_prefix(self):
+        table = layout.parse(SYNTHETIC_SGDISK)
+        parts = layout.plan(table, 'android-linux-macos')
+        with self.assertRaises(ValueError) as ctx:
+            layout.commands(table, parts)
+        self.assertIn('not yet hardware-verified', str(ctx.exception))
+        # Explicit override allowed for tests only
+        cmds = layout.commands(table, parts, allow_unverified_prefix=True)
+        self.assertTrue(any('--delete=15' in c for c in cmds))
+        self.assertTrue(any('unixnu' in ' '.join(c) for c in cmds))
+
+
+class TestAppleAea(unittest.TestCase):
+    def test_official_url_policy(self):
+        self.assertTrue(apple_aea.official('https://updates.cdn-apple.com/test.ipsw'))
+        self.assertTrue(apple_aea.official('https://apple.com/foo'))
+        for bad in (
+            'http://updates.cdn-apple.com/test.ipsw',
+            'https://evil.example.com/apple.com',
+            'https://user:pass@updates.cdn-apple.com/x',
+            'https://updates.cdn-apple.com:8443/x',
+        ):
+            with self.assertRaises(apple_aea.Invalid):
+                apple_aea.official(bad)
+
+    def test_hkdf_vector_deterministic(self):
+        k1 = apple_aea._hkdf(b'ikm', b'salt', b'info', 32)
+        k2 = apple_aea._hkdf(b'ikm', b'salt', b'info', 32)
+        self.assertEqual(len(k1), 32)
+        self.assertEqual(k1, k2)
+
+
+class TestShngrootAssemble(unittest.TestCase):
+    def test_write_and_verify_matches_unixnu_format(self):
+        os_data = b'O' * (2 * 1024 * 1024 + 512)
+        sys_data = b'S' * (1024 * 1024)
+        os_sha = hashlib.sha256(os_data).hexdigest()
+        sys_sha = hashlib.sha256(sys_data).hexdigest()
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'unixnu.img'
+            info = shngroot_assemble.write_shngroot_from_streams(
+                out,
+                [
+                    ('OS', len(os_data), lambda: [os_data[:1024 * 1024], os_data[1024 * 1024:]], os_sha),
+                    ('SystemOS', len(sys_data), lambda: [sys_data], sys_sha),
+                ],
+                capacity_bytes=8 * 1024 * 1024,
+                progress_cb=lambda s, d, t: events.append((s, d, t)),
+            )
+            self.assertEqual(info['version'], 1)
+            self.assertEqual(info['count'], 2)
+            self.assertEqual(info['entries'][0]['name'], 'OS')
+            self.assertEqual(info['entries'][0]['offset'], 0x100000)
+            self.assertEqual(info['entries'][0]['sha256'], os_sha)
+            self.assertEqual(info['entries'][1]['name'], 'SystemOS')
+            self.assertEqual(info['entries'][1]['offset'], 0x400000)
+            self.assertEqual(info['entries'][1]['sha256'], sys_sha)
+            self.assertTrue(events)
+
+            raw_hdr = out.read_bytes()[:4096]
+            self.assertEqual(raw_hdr[:8], b'SHNGROOT')
+            corrupted = bytearray(raw_hdr)
+            corrupted[100] ^= 1
+            with self.assertRaises(ValueError):
+                shngroot_assemble.verify_shngroot_header(bytes(corrupted))
+
+    def test_sha_mismatch_leaves_zero_header(self):
+        data = b'X' * 4096
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'unixnu.img'
+            with self.assertRaises(ValueError):
+                shngroot_assemble.write_shngroot_from_streams(
+                    out,
+                    [('OS', len(data), lambda: [data], '0' * 64)],
+                )
+            self.assertEqual(out.read_bytes()[:8], b'\x00' * 8)
+
+
+class TestSetupServer(unittest.TestCase):
+    def test_full_flow_fails_closed_before_write(self):
+        emitted = []
+        sess = setup_server.InstallerSession(emitted.append, dry_run=True)
+        w = sess.welcome_msg()
+        self.assertEqual(w['device']['model'], 'OPD2513')
+        self.assertEqual(w['device']['ram_gb'], 16)
+        self.assertEqual(w['device']['disk_gb'], 512)
+        sess.handle_action({'action': 'mode', 'value': 'install'})
+        self.assertEqual(emitted[-1]['screen'], 'layouts')
+        sess.handle_action({'action': 'layout', 'id': 'android-linux-macos', 'region': 'zh_CN'})
+        self.assertEqual(emitted[-1]['screen'], 'account')
+        sess.handle_action({'action': 'default_account'})
+        self.assertEqual(emitted[-1]['screen'], 'wifi')
+        sess.handle_action({'action': 'wifi_connect', 'ssid': 'Test', 'psk': '', 'proxy': ''})
+        self.assertEqual(emitted[-1]['screen'], 'confirm')
+        sess.handle_action({'action': 'confirm'})
+        self.assertEqual(emitted[-1]['screen'], 'error')
+        self.assertEqual(emitted[-1]['step'], 'partition')
+        self.assertIn('protected_prefix_verified=false', emitted[-1]['detail'])
+
+
+class TestBootV2RoundTrip(unittest.TestCase):
+    def test_write_v2_and_self_image_parse(self):
+        spec = importlib.util.spec_from_file_location('iceland_self_image', REPO / 'boot/installer/iceland-self-image')
+        # iceland-self-image has no .py suffix, load via SourceFileLoader
+        from importlib.machinery import SourceFileLoader
+        loader = SourceFileLoader('iceland_self_image', str(REPO / 'boot/installer/iceland-self-image'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        kernel_gz = b'K' * 5000
+        ramdisk = b'R' * 6000
+        dtb = b'D' * 7000
+        cmdline = b'rdinit=/init iceland.installer=1'
+        img = build_installer_img.write_v2_boot(kernel_gz, ramdisk, dtb, cmdline)
+        self.assertEqual(img[:8], b'ANDROID!')
+        self.assertEqual(struct.unpack_from('<I', img, 40)[0], 2)
+        gk, gr, gd, gc = mod.segments(img)
+        self.assertEqual((gk, gr, gd, gc), (kernel_gz, ramdisk, dtb, cmdline))
+
+
+if __name__ == '__main__':
+    unittest.main()
