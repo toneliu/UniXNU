@@ -16,9 +16,15 @@ on:
       bundle_url:
         description: Kernel bundle tar.gz (kernel/, .config, SILICIUM_UEFI.fd, trust/) from a release asset
         required: true
+        default: "https://github.com/venjoyy/UniXNU-iceland/releases/download/ci-inputs/iceland-kernel-bundle.tar.gz"
       osroot_url:
         description: osroot-template.tar.gz (macOS system volume template subset) from a release asset
         required: true
+        default: "https://github.com/venjoyy/UniXNU-iceland/releases/download/ci-inputs/osroot-template.tar.gz"
+      runner:
+        description: GitHub-hosted runner label (macos-26 arm64 often queues out)
+        required: true
+        default: "macos-26-intel"
       xcode:
         description: Xcode version of the macos-26 image (/Applications/Xcode_<version>.app)
         required: true
@@ -26,7 +32,7 @@ on:
       device_repository:
         description: Device repository as owner/name
         required: true
-        default: UniXNU/UniXNU-iceland
+        default: toneliu/UniXNU-iceland
       device_ref:
         description: Device repository ref
         required: true
@@ -34,7 +40,7 @@ on:
       soc_repository:
         description: SM8850 SoC repository as owner/name (checked out as UniXNU-sm8850-common/)
         required: true
-        default: wanwei1028/UniXNU-sm8850-common
+        default: venjoyy/UniXNU-sm8850-common-ci
       soc_ref:
         description: SoC repository ref
         required: true
@@ -66,7 +72,7 @@ defaults:
 
 jobs:
   payload:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
