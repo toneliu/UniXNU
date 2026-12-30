@@ -116,12 +116,30 @@ jobs:
 
       - name: Install host tools
         run: |
-          # Homebrew no longer ships x86_64 tahoe bottles for llvm/rustup: use the image's llvm@20
-          # and preinstalled rustup, and only fetch small tools (lld@20/dtc/bison/unifdef have sonoma bottles).
+          # Install prebuilt lld@20 sonoma bottle directly (Homebrew tries to compile LLD from source on x86_64 tahoe).
+          python3 - <<'PY'
+          import hashlib, json, pathlib, subprocess, tarfile, tempfile, urllib.request
+          meta = json.load(urllib.request.urlopen('https://formulae.brew.sh/api/formula/lld@20.json', timeout=30))
+          info = meta['bottle']['stable']['files']['sonoma']
+          tok = json.load(urllib.request.urlopen('https://ghcr.io/token?scope=repository:homebrew/core/lld:pull', timeout=30))['token']
+          req = urllib.request.Request(info['url'], headers={'Authorization': 'Bearer ' + tok})
+          data = urllib.request.urlopen(req, timeout=60).read()
+          assert hashlib.sha256(data).hexdigest() == info['sha256']
+          with tempfile.NamedTemporaryFile(suffix='.tar.gz', delete=False) as tf:
+              tf.write(data); name = tf.name
+          dest = pathlib.Path('/usr/local/Cellar')
+          subprocess.run(['sudo', 'mkdir', '-p', str(dest)], check=True)
+          subprocess.run(['sudo', 'tar', '-xzf', name, '-C', str(dest)], check=True)
+          bp = dest / 'lld@20/20.1.8/bin/ld.lld'
+          b = bp.read_bytes(); ph = b'@@HOMEBREW_PREFIX@@'
+          assert ph in b
+          bp.write_bytes(b.replace(ph, b'/usr/local' + b'\0' * (len(ph) - len('/usr/local'))))
+          subprocess.run(['sudo', 'chmod', '755', str(bp)], check=True)
+          subprocess.run(['sudo', 'ln', '-sfn', str(bp), '/usr/local/bin/ld.lld'], check=True)
+          PY
+          ld.lld --version
           ln -sfn /usr/local/opt/llvm@20 /usr/local/opt/llvm 2>/dev/null || sudo ln -sfn /usr/local/opt/llvm@20 /usr/local/opt/llvm
-          brew install lld@20 mtools dtc
-          ln -sfn "$(brew --prefix lld@20)" /usr/local/opt/lld 2>/dev/null || sudo ln -sfn "$(brew --prefix lld@20)" /usr/local/opt/lld
-          echo "$(brew --prefix lld@20)/bin" >> "$GITHUB_PATH"
+          brew install mtools dtc
           if ! command -v unifdef >/dev/null; then
             brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
