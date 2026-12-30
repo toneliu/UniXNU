@@ -485,7 +485,7 @@ def build_metal_bundle(repo: Path, work: Path, vulkan_inc: Path, backend_lib: Pa
     iogpu.mkdir(parents=True, exist_ok=True)
     (iogpu / 'IOGPU.tbd').write_text(IOGPU_TBD)
 
-    exe = work / exec_name
+    exe = objs_dir / exec_name
     principal_sym = f'_OBJC_CLASS_$_{principal_cls}'
     names = ['Foundation', 'CoreFoundation', 'Metal', 'IOSurface', 'IOKit', 'IOGPU']
     run(ld, '-arch', 'arm64e', '-platform_version', 'macos', '26.0', sdk_ver,
