@@ -31,27 +31,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build tools (fast wheels + minimal brew, skip llvm@21 source build)
+      - name: Install build tools (pip wheels + bison bottle only)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
           set -euo pipefail
-          # On x86_64 macos-26-intel (tahoe), Homebrew compiles llvm@21 from source (~45+ min).
-          # Install meson/ninja via pip wheels and only fetch missing tiny brew formulae.
-          python3 -m pip install --break-system-packages --quiet meson ninja mako pyyaml packaging || \
-            python3 -m pip install --quiet meson ninja mako pyyaml packaging
-          MISSING=""
-          for pkg in cmake ccache; do
-            if ! command -v "$pkg" >/dev/null 2>&1; then
-              MISSING="$MISSING $pkg"
-            fi
-          done
+          # Avoid Homebrew source builds on x86_64 tahoe (openssl@4, rust, llvm@21, cmake).
+          # pip wheels install meson/ninja/cmake in seconds; ccache is optional (skipped).
+          python3 -m pip install --break-system-packages --quiet meson ninja cmake mako pyyaml packaging || \
+            python3 -m pip install --quiet meson ninja cmake mako pyyaml packaging
           if ! brew list --versions bison >/dev/null 2>&1; then
-            MISSING="$MISSING bison"
-          fi
-          if [ -n "$MISSING" ]; then
-            brew install $MISSING
+            brew install bison
           fi
           if [ -d "$(brew --prefix bison)/bin" ]; then
             echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
