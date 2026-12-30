@@ -298,7 +298,7 @@ def write_darwin_cross(output: Path, sdk: str, clang: str, clangxx: str, ar: str
         f'ar = {ar!r}\n'
         "pkg-config = '/usr/bin/false'\n"
         "[host_machine]\nsystem = 'darwin'\ncpu_family = 'aarch64'\ncpu = 'arm64'\nendian = 'little'\n"
-        '[properties]\nneeds_exe_wrapper = false\n'
+        '[properties]\nneeds_exe_wrapper = true\n'
         '[built-in options]\n'
         f'c_args = {flags!r}\n'
         f'cpp_args = {flags!r}\n'
