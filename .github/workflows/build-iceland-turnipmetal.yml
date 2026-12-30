@@ -49,6 +49,12 @@ jobs:
           if [ -d "$(brew --prefix bison)/bin" ]; then
             echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           fi
+          # Prebuilt official Khronos universal glslang (matches iceland-payload.yml; avoids ~43 min source build).
+          mkdir -p "$RUNNER_TEMP/glslang-pkg"
+          curl -fsSL --retry 3 https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz -o "$RUNNER_TEMP/glslang.tar.gz"
+          tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$RUNNER_TEMP/glslang-pkg"
+          chmod 755 "$RUNNER_TEMP/glslang-pkg/bin/glslangValidator"
+          echo "$RUNNER_TEMP/glslang-pkg/bin" >> "$GITHUB_PATH"
 
       - name: Cache TurnipMetal downloads and ccache
         uses: actions/cache@v4
