@@ -46,7 +46,7 @@ jobs:
       - name: Cross-compile static ARM64 LVGL UI
         run: |
           python3 boot/installer/ui/build --arm64 --inputs build/inputs build/ui-arm64
-          llvm-readelf -h build/ui-arm64/iceland-installer-ui | grep -E 'Class:|Machine:|Type:'
+          aarch64-linux-gnu-readelf -h build/ui-arm64/iceland-installer-ui | grep -E 'Class:|Machine:|Type:'
           qemu-aarch64-static build/ui-arm64/iceland-installer-ui --help 2>&1 | grep -q 'usage: iceland-installer-ui'
 
       - name: Upload UI ARM64 artifact
