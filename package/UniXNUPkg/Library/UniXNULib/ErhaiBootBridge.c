@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Safe Phase 1A UniXNU boot manager bridge for OnePlus Pad 3 Pro (OPD2513 / SM8850P).
+// OnePlus Pad 3 Pro (OPD2513 / SM8850P) Phase 1B UniXNU boot manager bridge.
 //
-// Design invariants for Phase 1A:
-//   - No unverified PMIC SPMI/SDAM writes (PMK8850 SDAM2 & reboot-reason offsets are not
-//     yet captured from live OPD2513 DTB; Android/Fastboot actions stay safely read-only
-//     and return EFI_UNSUPPORTED so the user stays in the menu).
-//   - Cancels Opd2513UfsLogDxe's 25s BDS fallback timer and pings Gunyah WDT (when
-//     supported) via gIcelandMenuWdtProtocolGuid so idling in the menu never resets or
-//     triggers 900E.
-//   - Keeps all non-destructive utility actions (Restart / Power off via PSCI) working.
+// Added in Phase 1B:
+//   - Real GPT partition lookup (ErhaiFindPartitionByName) for linux_rootfs / macos_esp.
+//   - Real args_file loader (ErhaiLoadEntryArgs) for Linux/EFI entries.
+//   - Optional macos_nvram boot_guard integration (gracefully disabled when macos_nvram is absent).
+// Still strictly read-only on PMIC:
+//   - Android and Fastboot actions return EFI_UNSUPPORTED until PMK8850 SDAM2 & reboot-reason
+//     offsets are verified from live OPD2513 DTB.
 #include "Internal.h"
 #include "BootHandoff.h"
+#include "ErhaiGuardStore.h"
 
 typedef EFI_STATUS (EFIAPI *ICELAND_MENU_WDT_FN)(VOID);
 
@@ -23,6 +23,11 @@ typedef struct {
 STATIC ICELAND_MENU_WDT_PROTOCOL  *mWdtProto;
 STATIC BOOLEAN                     mWdtLookedUp;
 STATIC BOOLEAN                     mBdsTimerCancelled;
+STATIC BOOLEAN                     mGuardReady;
+STATIC struct boot_guard_io        mGuardIo;
+STATIC struct boot_guard           mGuard;
+STATIC UINT64                      mFailedMask;
+STATIC BOOLEAN                     mCountedAttempt;
 
 STATIC
 ICELAND_MENU_WDT_PROTOCOL *
@@ -37,6 +42,22 @@ GetWdtProtocol (
     }
   }
   return mWdtProto;
+}
+
+STATIC
+BOOLEAN
+EnsureGuard (
+  VOID
+  )
+{
+  if (!mGuardReady) {
+    boot_guard_zero (&mGuard);
+    if (!EFI_ERROR (ErhaiGuardInit (&mGuardIo))) {
+      mGuardReady = TRUE;
+      boot_guard_read (&mGuardIo, &mGuard);
+    }
+  }
+  return mGuardReady;
 }
 
 VOID
@@ -73,7 +94,7 @@ ErhaiBootActionAndroid (
   VOID
   )
 {
-  UniXNULog ("iceland: Android action disabled in Phase 1A (awaiting verified PMK8850 SDAM2 offset)");
+  UniXNULog ("iceland: Android action disabled (awaiting verified PMK8850 SDAM2 offset)");
   return EFI_UNSUPPORTED;
 }
 
@@ -82,7 +103,7 @@ ErhaiBootActionFastboot (
   VOID
   )
 {
-  UniXNULog ("iceland: Fastboot action disabled in Phase 1A (awaiting verified PMK8850 reboot-reason offset)");
+  UniXNULog ("iceland: Fastboot action disabled (awaiting verified PMK8850 reboot-reason offset)");
   return EFI_UNSUPPORTED;
 }
 
@@ -92,7 +113,7 @@ ErhaiApplyStage0Handoff (
   )
 {
   (VOID)Config;
-  /* Phase 1A: no Stage 0 mailbox or SDAM2 access yet. */
+  /* Phase 1B: no Stage 0 mailbox or SDAM2 access yet. */
 }
 
 UINT32
@@ -100,7 +121,6 @@ ErhaiGetInstalledOs (
   VOID
   )
 {
-  /* Expose all configured entries in unixnu.toml during Phase 1A menu validation. */
   return STAGE0_OS_ALL_MASK;
 }
 
@@ -125,8 +145,19 @@ ErhaiBeforeStartEntry (
   IN CONST CHAR8  *EntryId OPTIONAL
   )
 {
-  (VOID)EntryId;
   ErhaiMenuWatchdogKick ();
+  mCountedAttempt = FALSE;
+  if ((EntryId == NULL) || !EnsureGuard ()) {
+    return;
+  }
+  if (AsciiStrCmp (EntryId, "linux") == 0) {
+    (VOID)boot_guard_note_linux (&mGuardIo);
+    mCountedAttempt = TRUE;
+  } else if (AsciiStrCmp (EntryId, "macos") == 0) {
+    (VOID)boot_guard_note_macos (&mGuardIo);
+    mCountedAttempt = TRUE;
+  }
+  boot_guard_read (&mGuardIo, &mGuard);
 }
 
 VOID
@@ -146,10 +177,17 @@ ErhaiHandleEntryFailed (
   )
 {
   (VOID)Config;
-  (VOID)FailedIndex;
+  if (FailedIndex < 64U) {
+    mFailedMask |= (1ULL << FailedIndex);
+  }
   if ((Entry != NULL) && (Entry->Id != NULL)) {
+    if (!mCountedAttempt && EnsureGuard ()) {
+      (VOID)boot_record_entry_failure (&mGuardIo, Entry->Id, 0);
+      boot_guard_read (&mGuardIo, &mGuard);
+    }
     UniXNULog ("iceland: entry '%a' failed; returning to menu", Entry->Id);
   }
+  mCountedAttempt = FALSE;
 }
 
 BOOLEAN
@@ -160,6 +198,26 @@ ErhaiSelectAutoTarget (
 {
   if ((Config == NULL) || (OutIndex == NULL) || (Config->EntryCount == 0)) {
     return FALSE;
+  }
+  if (Config->EntryCount <= 64U) {
+    CONST CHAR8 *Ids[64];
+    for (UINTN i = 0; i < Config->EntryCount; ++i) {
+      Ids[i] = (Config->Entries[i].Id != NULL) ? Config->Entries[i].Id : "";
+    }
+    (VOID)EnsureGuard ();
+    struct boot_auto_target Target = boot_select_auto_target (
+                                       Ids,
+                                       (unsigned)Config->EntryCount,
+                                       (unsigned)Config->DefaultIndex,
+                                       mFailedMask,
+                                       &mGuard,
+                                       0,
+                                       ErhaiGetInstalledOs ()
+                                       );
+    if (Target.kind == BOOT_AUTO_ENTRY) {
+      *OutIndex = Target.entry_index;
+      return TRUE;
+    }
   }
   *OutIndex = (Config->DefaultIndex < Config->EntryCount) ? Config->DefaultIndex : 0;
   return TRUE;
@@ -192,9 +250,37 @@ ErhaiFindPartitionByName (
   IN CONST CHAR8  *Name
   )
 {
-  (VOID)Name;
-  /* Phase 1B will wire IcelandUfsEspDxe GPT partition lookups. */
-  return NULL;
+  EFI_HANDLE  *Handles = NULL;
+  UINTN        Count = 0;
+  EFI_HANDLE   Found = NULL;
+
+  if ((Name == NULL) || (Name[0] == '\0')) {
+    return NULL;
+  }
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiPartitionInfoProtocolGuid, NULL, &Count, &Handles))) {
+    return NULL;
+  }
+  for (UINTN i = 0; (i < Count) && (Found == NULL); ++i) {
+    EFI_PARTITION_INFO_PROTOCOL *Info = NULL;
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiPartitionInfoProtocolGuid, (VOID **)&Info)) ||
+        (Info->Type != PARTITION_TYPE_GPT))
+    {
+      continue;
+    }
+    UINTN j = 0;
+    while ((Name[j] != '\0') && (j < ARRAY_SIZE (Info->Info.Gpt.PartitionName)) &&
+           (Info->Info.Gpt.PartitionName[j] == (CHAR16)(UINT8)Name[j]))
+    {
+      ++j;
+    }
+    if ((Name[j] == '\0') &&
+        ((j == ARRAY_SIZE (Info->Info.Gpt.PartitionName)) || (Info->Info.Gpt.PartitionName[j] == L'\0')))
+    {
+      Found = Handles[i];
+    }
+  }
+  FreePool (Handles);
+  return Found;
 }
 
 EFI_STATUS
@@ -214,11 +300,49 @@ ErhaiLoadEntryArgs (
   OUT CHAR16        **OutOptions
   )
 {
-  (VOID)Volume;
-  (VOID)ArgsFile;
-  (VOID)ExtraArgs;
-  if (OutOptions != NULL) {
-    *OutOptions = NULL;
+  VOID        *Raw = NULL;
+  UINTN        RawSize = 0;
+  EFI_STATUS   Status;
+
+  if (OutOptions == NULL) {
+    return EFI_INVALID_PARAMETER;
   }
-  return EFI_UNSUPPORTED;
+  *OutOptions = NULL;
+  if ((Volume == NULL) || (ArgsFile == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = UniXNUReadFile (Volume, ArgsFile, &Raw, &RawSize);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  CONST CHAR8 *Text = (CONST CHAR8 *)Raw;
+  UINTN Len = RawSize;
+  while ((Len > 0) && ((Text[Len - 1] == '\r') || (Text[Len - 1] == '\n') || (Text[Len - 1] == ' ') || (Text[Len - 1] == '\t') || (Text[Len - 1] == '\0'))) {
+    --Len;
+  }
+
+  UINTN ExtraLen = (ExtraArgs != NULL) ? StrLen (ExtraArgs) : 0;
+  UINTN TotalChars = Len + ((ExtraLen > 0 && Len > 0) ? 1 : 0) + ExtraLen;
+  CHAR16 *Out = AllocateZeroPool ((TotalChars + 1) * sizeof (CHAR16));
+  if (Out == NULL) {
+    FreePool (Raw);
+    return EFI_OUT_OF_RESOURCES;
+  }
+  UINTN Pos = 0;
+  for (UINTN i = 0; i < Len; ++i) {
+    CHAR8 Ch = Text[i];
+    Out[Pos++] = ((Ch == '\r') || (Ch == '\n')) ? L' ' : (CHAR16)(UINT8)Ch;
+  }
+  if ((ExtraLen > 0) && (Len > 0)) {
+    Out[Pos++] = L' ';
+  }
+  if (ExtraLen > 0) {
+    CopyMem (Out + Pos, ExtraArgs, ExtraLen * sizeof (CHAR16));
+    Pos += ExtraLen;
+  }
+  Out[Pos] = L'\0';
+  FreePool (Raw);
+  *OutOptions = Out;
+  return EFI_SUCCESS;
 }
