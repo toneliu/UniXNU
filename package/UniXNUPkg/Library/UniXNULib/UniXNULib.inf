@@ -28,7 +28,10 @@
   Toml.c
   Ui.c
   UiOcLike.c
+  UiPicker.c
   Volume.c
+  ErhaiBootBridge.c
+  ErhaiTouch.c
 
 [Packages]
   MdePkg/MdePkg.dec
@@ -67,6 +70,7 @@
   gEfiSimpleTextInProtocolGuid      ## SOMETIMES_CONSUMES
   gUniXNULoaderProtocolGuid   ## SOMETIMES_CONSUMES
   gUniXNUMenuPluginProtocolGuid ## SOMETIMES_CONSUMES
+  gIcelandMenuWdtProtocolGuid ## SOMETIMES_CONSUMES
 
 [Pcd]
   gUniXNUPkgTokenSpaceGuid.PcdUniXNUDebugLevel

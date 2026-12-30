@@ -417,6 +417,10 @@ UniXNUPrepareDeviceTree (
     FreePool (Base);
   }
 
+  if (!EFI_ERROR (Status) && (Entry->Type == UniXNUEntryLinux)) {
+    Status = ErhaiTransplantLinuxFdt (Tree);
+  }
+
   if (!EFI_ERROR (Status)) {
     //
     // Global (config + kits) first, then the entry's own, /chosen last.

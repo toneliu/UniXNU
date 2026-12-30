@@ -671,7 +671,15 @@ UniXNUUiInit (
       Ui->Width  = Ui->Gop->Mode->Info->HorizontalResolution;
       Ui->Height = Ui->Gop->Mode->Info->VerticalResolution;
       Ui->Portrait = UniXNUUiChoosePortrait (Config->Layout, Config->PortraitBelow, Ui->Width, Ui->Height);
-      if (Ui->Theme == UniXNUThemeOcLike) {
+      if (Ui->Theme == UniXNUThemePicker) {
+        UniXNUUiPickerInit (Config, Ui);
+        if (!UniXNUUiPickerIsActive (Ui)) {
+          Ui->Theme = UniXNUThemeDefault;
+        }
+      }
+      if (Ui->Theme == UniXNUThemePicker) {
+        Ui->Scale = 1;
+      } else if (Ui->Theme == UniXNUThemeOcLike) {
         UniXNUUiOcLikeInit (Config, Ui);
       } else if (Ui->Portrait) {
         //
@@ -699,7 +707,7 @@ UniXNUUiInit (
       Ui->Height,
       (UINT32)Ui->Scale,
       Ui->Portrait ? "portrait" : "landscape",
-      (Ui->Theme == UniXNUThemeOcLike) ? "oc-like" : "default"
+      (Ui->Theme == UniXNUThemePicker) ? "picker" : ((Ui->Theme == UniXNUThemeOcLike) ? "oc-like" : "default")
       );
   } else if (Ui->Mode == UniXNUUiText) {
     UniXNULog ("ui: text console %ux%u", (UINT32)Ui->TextColumns, (UINT32)Ui->TextRows);
@@ -749,6 +757,11 @@ UniXNUUiDrawFrame (
   }
 
   if (Ui->Mode != UniXNUUiGraphics) {
+    return;
+  }
+
+  if (UniXNUUiPickerIsActive (Ui)) {
+    UniXNUUiPickerDrawFrame (Ui, Config);
     return;
   }
 
@@ -845,6 +858,11 @@ UniXNUUiDrawEntry (
   CONST CHAR16                   *Tag;
   CHAR16                         Line[160];
 
+  if (UniXNUUiPickerIsActive (Ui)) {
+    UniXNUUiPickerDrawEntry (Ui, Config, Index, Selected);
+    return;
+  }
+
   if (Index >= Ui->VisibleRows) {
     return;
   }
@@ -923,6 +941,11 @@ UniXNUUiDrawStatus (
   }
 
   if (Ui->Mode != UniXNUUiGraphics) {
+    return;
+  }
+
+  if (UniXNUUiPickerIsActive (Ui)) {
+    UniXNUUiPickerDrawStatus (Ui, Line, Text);
     return;
   }
 

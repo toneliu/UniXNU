@@ -20,6 +20,9 @@
 
 #define UNIXNU_ARCH_NAME        "AARCH64"
 #define UNIXNU_FALLBACK_LOADER  L"\\EFI\\BOOT\\BOOTAA64.EFI"
+#define UNIXNU_DARWIN_BUNDLE       L"\\EFI\\DARWIN\\BOOT.BIN"
+#define UNIXNU_DARWIN_PREV_BUNDLE  L"\\EFI\\DARWIN\\BOOT.PREV.BIN"
+#define UNIXNU_RAM_BUNDLE          L"\\ram:bundle"
 
 #define UNIXNU_CONFIG_DIR  L"\\EFI\\UniXNU"
 #define UNIXNU_KITS_DIR    "Kits"
@@ -35,15 +38,16 @@
 STATIC CONST CHAR8  mBuiltinConfig[] =
   "version = 1\n"
   "[boot]\n"
-  "timeout = 10\n"
-  "rotate = 2\n"
+  "timeout = 3\n"
+  "fallback_timeout = 15\n"
   "[ui]\n"
-  "title = \"UniXNU\"\n"
+  "title = \"OnePlus Pad 3 Pro\"\n"
+  "theme = \"picker\"\n"
   "[[entry]]\n"
-  "id = \"exit\"\n"
-  "title = \"Return to firmware\"\n"
+  "id = \"android\"\n"
+  "title = \"Android\"\n"
   "type = \"action\"\n"
-  "action = \"exit\"\n"
+  "action = \"android\"\n"
   "[[entry]]\n"
   "id = \"reset\"\n"
   "title = \"Restart\"\n"
@@ -55,10 +59,10 @@ STATIC CONST CHAR8  mBuiltinConfig[] =
   "type = \"action\"\n"
   "action = \"shutdown\"\n"
   "[[entry]]\n"
-  "id = \"tools\"\n"
-  "title = \"Tools\"\n"
+  "id = \"fastboot\"\n"
+  "title = \"Fastboot\"\n"
   "type = \"action\"\n"
-  "action = \"tools\"\n";
+  "action = \"fastboot\"\n";
 
 STATIC
 VOID
@@ -1131,6 +1135,12 @@ AddEntry (
   Entry->Title  = UniXNUAsciiToUnicode (TomlGetString (Table, "title", TomlGetString (Table, "id", "Untitled")));
   Entry->Volume = Config->Volume;
   AsciiSPrint (Origin, sizeof (Origin), "entry %a", (Entry->Id != NULL) ? Entry->Id : "?");
+  if (TomlGetString (Table, "volume", NULL) != NULL) {
+    Entry->Volume = ErhaiFindPartitionByName (TomlGetString (Table, "volume", NULL));
+    if (Entry->Volume == NULL) {
+      ConfigError (Config, "%a: volume '%a' not found", Origin, TomlGetString (Table, "volume", NULL));
+    }
+  }
 
   Type = TomlGetString (Table, "type", "efi");
   if (AsciiStrCmp (Type, "efi") == 0) {
@@ -1148,6 +1158,10 @@ AddEntry (
       Entry->Action = UniXNUActionShutdown;
     } else if (AsciiStrCmp (Action, "exit") == 0) {
       Entry->Action = UniXNUActionExit;
+    } else if (AsciiStrCmp (Action, "android") == 0) {
+      Entry->Action = UniXNUActionAndroid;
+    } else if (AsciiStrCmp (Action, "fastboot") == 0) {
+      Entry->Action = UniXNUActionFastboot;
     } else if (AsciiStrCmp (Action, "tools") == 0) {
       Entry->Action = UniXNUActionTools;
     } else {
@@ -1163,7 +1177,8 @@ AddEntry (
   }
 
   Entry->Path   = MakePath (UNIXNU_CONFIG_DIR, Path);
-  Entry->Args   = UniXNUAsciiToUnicode (TomlGetString (Table, "args", NULL));
+  Entry->Args     = UniXNUAsciiToUnicode (TomlGetString (Table, "args", NULL));
+  Entry->ArgsFile = MakePath (UNIXNU_CONFIG_DIR, TomlGetString (Table, "args_file", NULL));
   Entry->Confirm = UniXNUAsciiToUnicode (TomlGetString (Table, "confirm", NULL));
   {
     TOML_NODE  *Titles = TomlGet (Table, "confirm_titles");
@@ -1289,7 +1304,7 @@ AddFallbackLoaders (
   EFI_LOADED_IMAGE_PROTOCOL  *Self;
   CHAR16                     *SelfPath;
   UNIXNU_ENTRY                   *Entry;
-  UNIXNU_ENTRY                   Saved[3];
+  UNIXNU_ENTRY                   Saved[4];
   UINTN                      Actions;
   UINTN                      Found;
   CHAR16                     Title[48];
@@ -1316,6 +1331,37 @@ AddFallbackLoaders (
   Config->EntryCount -= Actions;
 
   Found = 0;
+  if (ErhaiHasEmbeddedDarwinBundle ()) {
+    Entry = GrowArray ((VOID **)&Config->Entries, &Config->EntryCount, sizeof (UNIXNU_ENTRY));
+    if (Entry != NULL) {
+      Found++;
+      Entry->Id     = AsciiDup ("macos");
+      Entry->Title  = AllocateCopyPool (sizeof (L"macOS"), L"macOS");
+      Entry->Type   = UniXNUEntryXnu;
+      Entry->Volume = NULL;
+      Entry->Path   = AllocateCopyPool (sizeof (UNIXNU_RAM_BUNDLE), UNIXNU_RAM_BUNDLE);
+      Config->Timeout = 0;
+    }
+  } else {
+    for (Index = 0; Index < Count; Index++) {
+      if (!UniXNUFileExists (Handles[Index], UNIXNU_DARWIN_BUNDLE) &&
+          !UniXNUFileExists (Handles[Index], UNIXNU_DARWIN_PREV_BUNDLE))
+      {
+        continue;
+      }
+      Entry = GrowArray ((VOID **)&Config->Entries, &Config->EntryCount, sizeof (UNIXNU_ENTRY));
+      if (Entry != NULL) {
+        Found++;
+        Entry->Id     = AsciiDup ("macos");
+        Entry->Title  = AllocateCopyPool (sizeof (L"macOS"), L"macOS");
+        Entry->Type   = UniXNUEntryXnu;
+        Entry->Volume = Handles[Index];
+        Entry->Path   = AllocateCopyPool (sizeof (UNIXNU_DARWIN_BUNDLE), UNIXNU_DARWIN_BUNDLE);
+        Config->Timeout = 0;
+      }
+      break;
+    }
+  }
   for (Index = 0; Index < Count; Index++) {
     if (!UniXNUFileExists (Handles[Index], UNIXNU_FALLBACK_LOADER)) {
       continue;
@@ -1419,14 +1465,27 @@ ApplyRoot (
     Config->Console = UniXNUConsoleAuto;
   }
 
-  Theme = TomlGetString (Ui, "theme", "default");
-  if (AsciiStriCmp (Theme, "default") == 0) {
+  Theme = TomlGetString (Ui, "theme", "picker");
+  if (AsciiStriCmp (Theme, "picker") == 0) {
+    Config->Theme = UniXNUThemePicker;
+  } else if (AsciiStriCmp (Theme, "default") == 0) {
     Config->Theme = UniXNUThemeDefault;
   } else if (AsciiStriCmp (Theme, "oc-like") == 0) {
     Config->Theme = UniXNUThemeOcLike;
   } else {
-    Config->Theme = UniXNUThemeDefault;
-    ConfigError (Config, "[ui] theme '%a' is not default or oc-like", Theme);
+    Config->Theme = UniXNUThemePicker;
+    ConfigError (Config, "[ui] theme '%a' is not picker, default or oc-like", Theme);
+  }
+  {
+    CONST CHAR8  *Lang = TomlGetString (Ui, "lang", "en");
+    if (AsciiStriCmp (Lang, "zh") == 0) {
+      Config->Lang = 1;
+    } else {
+      Config->Lang = 0;
+      if (AsciiStriCmp (Lang, "en") != 0) {
+        ConfigError (Config, "[ui] lang '%a' is not en or zh", Lang);
+      }
+    }
   }
 
   List = TomlGet (Root, "driver");

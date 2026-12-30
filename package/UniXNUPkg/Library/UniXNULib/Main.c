@@ -57,10 +57,10 @@ UniXNURun (
   UNIXNU_CONFIG        Config;
   UNIXNU_UI            Ui;
   UNIXNU_INJECT_STATS  Stats;
-  UINTN            Index;
-  BOOLEAN          Countdown;
-  UNIXNU_ENTRY         *Entry;
-  UNIXNU_ENTRY         BootCopy;
+  UINTN              Index;
+  UNIXNU_MENU_MODE   MenuMode;
+  UNIXNU_ENTRY       *Entry;
+  UNIXNU_ENTRY       BootCopy;
 
   //
   // A boot manager waits for people; the 5 minute BDS watchdog does not.
@@ -106,6 +106,8 @@ UniXNURun (
   UniXNUInjectDrivers (ImageHandle, &Config, &Stats);
   UniXNUInjectAcpi (&Config, &Stats);
 
+  ErhaiApplyStage0Handoff (&Config);
+
   UniXNUUiInit (&Config, &Ui);
 
   UnicodeSPrint (
@@ -118,18 +120,18 @@ UniXNURun (
     (UINT32)Stats.AcpiInstalled
     );
 
-  Countdown = TRUE;
+  MenuMode = UniXNUMenuDefault;
   for ( ; ;) {
-    Index  = UniXNUMenuRun (&Ui, &Config, Countdown);
-    Entry  = &Config.Entries[Index];
+    Index    = UniXNUMenuRun (&Ui, &Config, MenuMode);
+    Entry    = &Config.Entries[Index];
     BootCopy = *Entry;
     if (Entry->Confirm != NULL) {
       UINTN  Choice;
 
-      if (!UniXNUMenuConfirm (&Ui, Entry, &Choice)) {
+      if (!UniXNUMenuConfirm (&Ui, Entry, Config.FallbackTimeout, &Choice)) {
         UniXNULog ("menu: entry %u not confirmed", (UINT32)Index);
         UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"'%s' cancelled", Entry->Title);
-        Countdown = FALSE;
+        MenuMode = UniXNUMenuWait;
         continue;
       }
 
@@ -150,22 +152,24 @@ UniXNURun (
 
     if ((Entry->Type == UniXNUEntryAction) && (Entry->Action == UniXNUActionTools)) {
       UniXNUMenuRunTools (&Ui, &Config);
-      Countdown = FALSE;
+      MenuMode = UniXNUMenuWait;
       continue;
     }
 
+    ErhaiTouchRelease ();
     Status = UniXNUBootEntry (ImageHandle, &Config, &BootCopy);
     if ((Entry->Type == UniXNUEntryAction) && (Entry->Action == UniXNUActionExit)) {
       return EFI_SUCCESS;
     }
 
     //
-    // The payload returned or failed: back to the menu, without the
-    // countdown so a broken default cannot loop on a machine with input.
+    // The payload returned or failed: default failures reset (up to the
+    // pause limit); non-default failures fall back to a bounded countdown.
     //
     UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"'%s' returned: %r", Entry->Title, Status);
     UniXNULog ("menu: entry %u returned %r", (UINT32)Index, Status);
+    ErhaiHandleEntryFailed (&Config, Index, Entry);
     gBS->SetWatchdogTimer (0, 0, 0, NULL);
-    Countdown = FALSE;
+    MenuMode = UniXNUMenuAfterFailure;
   }
 }

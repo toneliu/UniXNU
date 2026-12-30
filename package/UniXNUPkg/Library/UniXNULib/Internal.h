@@ -20,6 +20,7 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
+#include <Protocol/AbsolutePointer.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/UniXNUMenuPlugin.h>
 #include <Protocol/UniXNULoader.h>
@@ -203,7 +204,9 @@ typedef enum {
   UniXNUActionReset,
   UniXNUActionShutdown,
   UniXNUActionExit,
-  UniXNUActionTools
+  UniXNUActionTools,
+  UniXNUActionAndroid,
+  UniXNUActionFastboot
 } UNIXNU_ACTION;
 
 typedef struct {
@@ -214,6 +217,7 @@ typedef struct {
   EFI_HANDLE       Volume;      ///< Volume for Path/Dtb/Initrd.
   CHAR16           *Path;       ///< "\\EFI\\x.efi" or "fv:<GUID>".
   CHAR16           *Args;
+  CHAR16           *ArgsFile;
   CHAR16           *Confirm;    ///< NULL, or the question shown before this entry boots (it never boots by countdown).
   CHAR16           **ConfirmTitles;  ///< Optional choices offered with the question; each adds ConfirmArgs[i] to Args.
   CHAR16           **ConfirmArgs;
@@ -253,7 +257,8 @@ typedef enum {
 //
 typedef enum {
   UniXNUThemeDefault,
-  UniXNUThemeOcLike
+  UniXNUThemeOcLike,
+  UniXNUThemePicker
 } UNIXNU_THEME;
 
 #define UNIXNU_PORTRAIT_BELOW_DEFAULT  800   ///< width/height in thousandths.
@@ -277,6 +282,7 @@ typedef struct {
   UNIXNU_LAYOUT      Layout;
   UINTN          PortraitBelow;    ///< Auto threshold, width/height in thousandths.
   UNIXNU_THEME       Theme;
+  UINT8              Lang;         ///< 0 = English, 1 = Simplified Chinese.
   //
   // Injection, after kits are merged in.
   //
@@ -312,6 +318,113 @@ VOID
 UniXNUConfigLoad (
   IN  EFI_HANDLE  ImageHandle,
   OUT UNIXNU_CONFIG   *Config
+  );
+
+EFI_STATUS
+ErhaiBootActionAndroid (
+  VOID
+  );
+
+EFI_STATUS
+ErhaiBootActionFastboot (
+  VOID
+  );
+
+VOID
+MenuCheckpoint (
+  IN CONST CHAR8  *Message
+  );
+
+//
+// The touch screen, or NULL when it did not start. LoadMs is the time this call took to start it.
+//
+EFI_ABSOLUTE_POINTER_PROTOCOL *
+ErhaiEnsureTouchReady (
+  OUT UINTN  *LoadMs
+  );
+
+//
+// Give the touch controller's pins back as they were found, before a system starts.
+//
+VOID
+ErhaiTouchRelease (
+  VOID
+  );
+
+VOID
+ErhaiApplyStage0Handoff (
+  IN OUT UNIXNU_CONFIG  *Config
+  );
+
+UINT32
+ErhaiGetInstalledOs (
+  VOID
+  );
+
+VOID
+ErhaiMenuWatchdogKick (
+  VOID
+  );
+
+BOOLEAN
+ErhaiHasEmbeddedDarwinBundle (
+  VOID
+  );
+
+VOID
+ErhaiMenuNoteHealthyExit (
+  VOID
+  );
+
+VOID
+ErhaiBeforeStartEntry (
+  IN CONST CHAR8  *EntryId OPTIONAL
+  );
+
+VOID
+ErhaiAfterEntryReturned (
+  IN CONST CHAR8  *EntryId OPTIONAL
+  );
+
+VOID
+ErhaiHandleEntryFailed (
+  IN CONST UNIXNU_CONFIG  *Config,
+  IN UINTN                FailedIndex,
+  IN CONST UNIXNU_ENTRY   *Entry
+  );
+
+BOOLEAN
+ErhaiSelectAutoTarget (
+  IN  CONST UNIXNU_CONFIG  *Config,
+  OUT UINTN                *OutIndex
+  );
+
+UINTN
+ErhaiGetResumeCountdownSec (
+  IN CONST UNIXNU_CONFIG  *Config
+  );
+
+VOID
+ErhaiEnterTerminal (
+  VOID
+  );
+
+EFI_HANDLE
+ErhaiFindPartitionByName (
+  IN CONST CHAR8  *Name
+  );
+
+EFI_STATUS
+ErhaiTransplantLinuxFdt (
+  IN OUT VOID  *Tree
+  );
+
+EFI_STATUS
+ErhaiLoadEntryArgs (
+  IN  EFI_HANDLE    Volume,
+  IN  CONST CHAR16  *ArgsFile,
+  IN  CONST CHAR16  *ExtraArgs OPTIONAL,
+  OUT CHAR16        **OutOptions
   );
 
 // ---------------------------------------------------------------------------
@@ -618,6 +731,66 @@ UniXNUUiOcLikeDrawStatus (
   );
 
 VOID
+UniXNUUiPickerInit (
+  IN  UNIXNU_CONFIG  *Config,
+  OUT UNIXNU_UI      *Ui
+  );
+
+BOOLEAN
+UniXNUUiPickerIsActive (
+  IN CONST UNIXNU_UI  *Ui
+  );
+
+VOID
+UniXNUUiPickerDrawFrame (
+  IN UNIXNU_UI      *Ui,
+  IN UNIXNU_CONFIG  *Config
+  );
+
+VOID
+UniXNUUiPickerDrawEntry (
+  IN UNIXNU_UI      *Ui,
+  IN UNIXNU_CONFIG  *Config,
+  IN UINTN          Index,
+  IN BOOLEAN        Selected
+  );
+
+VOID
+UniXNUUiPickerDrawStatus (
+  IN UNIXNU_UI      *Ui,
+  IN UINTN          Line,
+  IN CONST CHAR16   *Text
+  );
+
+VOID
+UniXNUUiPickerToggleLang (
+  IN UNIXNU_UI      *Ui,
+  IN UNIXNU_CONFIG  *Config,
+  IN UINTN          Selected
+  );
+
+INTN
+UniXNUUiPickerHitTest (
+  IN UINT32  X,
+  IN UINT32  Y
+  );
+
+VOID
+UniXNUUiPickerDrawCountdown (
+  IN UNIXNU_UI            *Ui,
+  IN CONST UNIXNU_CONFIG  *Config,
+  IN UINTN                TargetIdx,
+  IN BOOLEAN              Terminal,
+  IN BOOLEAN              HasInput,
+  IN INTN                 RemMs
+  );
+
+CONST CHAR16 *
+UniXNUUiPickerCancelStr (
+  VOID
+  );
+
+VOID
 UniXNULogoRender (
   OUT EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Buffer,
   IN  UINTN                          Size,
@@ -628,22 +801,28 @@ UniXNULogoRender (
 // Menu (Menu.c)
 // ---------------------------------------------------------------------------
 
+typedef enum {
+  UniXNUMenuDefault,
+  UniXNUMenuWait,
+  UniXNUMenuAfterFailure
+} UNIXNU_MENU_MODE;
+
 /**
   Show the menu and return the chosen entry index.
 
-  @param[in] Countdown  FALSE disables the timeout (after a failed boot).
+  @param[in] Mode  Initial countdown/wait policy for this menu pass.
 **/
 UINTN
 UniXNUMenuRun (
-  IN UNIXNU_UI      *Ui,
-  IN UNIXNU_CONFIG  *Config,
-  IN BOOLEAN    Countdown
+  IN UNIXNU_UI         *Ui,
+  IN UNIXNU_CONFIG     *Config,
+  IN UNIXNU_MENU_MODE  Mode
   );
 
 /**
   Show the Tools menu, run the selected plugin, and return when the user
-  chooses Back. Tools are discovered through the menu plugin protocol, so no
-  tool is hardcoded here.
+  chooses Back or when the idle timeout expires. Tools are discovered through
+  the menu plugin protocol, so no tool is hardcoded here.
 **/
 VOID
 UniXNUMenuRunTools (
@@ -654,16 +833,17 @@ UniXNUMenuRunTools (
 /**
   Ask the user to confirm an entry that has a `confirm` text. Without choices only the Enter key (the power key on a device with
   hardware keys) confirms and any other key cancels. With choices, Up/Down step through them and a final Cancel (selected first),
-  Enter picks the shown one. No input device at all cancels. Keys pressed before the question appeared are discarded.
+  Enter picks the shown one. No input device or idle timeout cancels. Keys pressed before the question appeared are discarded.
 
   @retval TRUE   Confirmed.
   @retval FALSE  Cancelled.
 **/
 BOOLEAN
 UniXNUMenuConfirm (
-  IN  UNIXNU_UI      *Ui,
-  IN  UNIXNU_ENTRY   *Entry,
-  OUT UINTN      *Choice
+  IN  UNIXNU_UI     *Ui,
+  IN  UNIXNU_ENTRY  *Entry,
+  IN  UINTN         FallbackTimeoutSec,
+  OUT UINTN         *Choice
   );
 
 #endif

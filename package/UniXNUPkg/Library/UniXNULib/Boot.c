@@ -19,15 +19,23 @@ RunAction (
   switch (Entry->Action) {
     case UniXNUActionReset:
       UniXNULog ("action: reset");
+      ErhaiMenuNoteHealthyExit ();
       gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
       break;
     case UniXNUActionShutdown:
       UniXNULog ("action: shutdown");
+      ErhaiMenuNoteHealthyExit ();
       gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
       break;
     case UniXNUActionExit:
       UniXNULog ("action: exit");
       return EFI_SUCCESS;
+    case UniXNUActionAndroid:
+      UniXNULog ("action: android");
+      return ErhaiBootActionAndroid ();
+    case UniXNUActionFastboot:
+      UniXNULog ("action: fastboot");
+      return ErhaiBootActionFastboot ();
     default:
       break;
   }
@@ -113,6 +121,8 @@ UniXNUBootEntry (
   EFI_LOADED_IMAGE_PROTOCOL  *Loaded;
   UINTN                      ExitDataSize;
   CHAR16                     *ExitData;
+  CHAR16                     *LoadedArgs;
+  CONST CHAR16               *Options;
   VOID                       *FirmwareFdt;
 
   UniXNULog ("boot: entry '%a' (%s)", (Entry->Id != NULL) ? Entry->Id : "?", Entry->Title);
@@ -131,6 +141,7 @@ UniXNUBootEntry (
   Initrd       = NULL;
   InitrdSize   = 0;
   InitrdHandle = NULL;
+  LoadedArgs   = NULL;
 
   UniXNUSetEntryVariables (Entry);
 
@@ -158,6 +169,14 @@ UniXNUBootEntry (
       }
 
       UniXNULog ("boot: initrd %s, %u bytes on LoadFile2 initrd media", Entry->Initrd, (UINT32)InitrdSize);
+    }
+  }
+
+  if ((Entry->Type != UniXNUEntryXnu) && (Entry->ArgsFile != NULL)) {
+    Status = ErhaiLoadEntryArgs (Entry->Volume, Entry->ArgsFile, Entry->Args, &LoadedArgs);
+    if (EFI_ERROR (Status)) {
+      UniXNULog ("boot: cannot read args_file %s: %r", Entry->ArgsFile, Status);
+      goto Done;
     }
   }
 
@@ -189,14 +208,17 @@ UniXNUBootEntry (
     goto Done;
   }
 
-  if ((Entry->Args != NULL) &&
+  Options = (LoadedArgs != NULL) ? LoadedArgs : Entry->Args;
+  if ((Options != NULL) &&
       !EFI_ERROR (gBS->HandleProtocol (Image, &gEfiLoadedImageProtocolGuid, (VOID **)&Loaded)))
   {
-    Loaded->LoadOptions     = Entry->Args;
-    Loaded->LoadOptionsSize = (UINT32)StrSize (Entry->Args);
+    Loaded->LoadOptions     = (VOID *)Options;
+    Loaded->LoadOptionsSize = (UINT32)StrSize (Options);
   }
 
   UniXNULog ("boot: starting %s", Entry->Path);
+  ErhaiBeforeStartEntry (Entry->Id);
+  ErhaiMenuWatchdogKick ();
   ExitData     = NULL;
   ExitDataSize = 0;
   Status       = gBS->StartImage (Image, &ExitDataSize, &ExitData);
@@ -215,6 +237,10 @@ Done:
   }
 
   UniXNUUninstallInitrd (InitrdHandle);
+  if (LoadedArgs != NULL) {
+    FreePool (LoadedArgs);
+  }
+
   if (Initrd != NULL) {
     FreePool (Initrd);
   }
