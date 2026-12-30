@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# udev rule for OnePlus Pad 3 Pro (OPD2513 / iceland) RAM installer USB CDC-ACM gadget.
+# Install once on Linux hosts:
+#   sudo install -m 644 tools/installer/70-onepluspad-3pro-macos-installer.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ENV{ID_MM_DEVICE_IGNORE}="1", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ENV{ID_MM_DEVICE_IGNORE}="1"

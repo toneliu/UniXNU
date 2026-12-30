@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-name: Build iceland Phase 2B installer
+name: Build iceland Phase 2C installer
 
 on:
   workflow_dispatch:
@@ -80,7 +80,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu clang lld llvm \
             bc bison flex libssl-dev libelf-dev device-tree-compiler \
-            qemu-user-static cpio xz-utils dpkg
+            qemu-user-static qemu-system-arm cpio xz-utils dpkg
 
       - name: Download UI ARM64 artifact
         uses: actions/download-artifact@v4
@@ -126,10 +126,14 @@ jobs:
           done
           echo "All required SM8850P Kconfig symbols verified."
 
-      - name: Build slim Linux 7.4 Image, DTB, and loadable modules
+      - name: Build slim Linux 7.4 Image, DTB, and targeted loadable modules
         run: |
           make -C linux -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-            Image qcom/kaanapali-oneplus-iceland.dtb modules
+            Image qcom/kaanapali-oneplus-iceland.dtb
+          make -C linux -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            M=drivers/input/touchscreen/nt36536 modules
+          make -C linux -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            M=drivers/net/wireless/ath modules
           mkdir -p build/kmods
           cp linux/drivers/input/touchscreen/nt36536/nt36536_ts.ko build/kmods/
           cp linux/drivers/net/wireless/ath/ath12k/ath12k.ko build/kmods/
@@ -156,6 +160,18 @@ jobs:
             --output build/installer-out
           sha256sum build/installer-out/iceland-installer.img
 
+      - name: Run full ARM64 QEMU kernel boot smoke test
+        run: |
+          set -o pipefail
+          timeout 90 qemu-system-aarch64 \
+            -M virt -cpu cortex-a57 -m 512M -nographic -no-reboot \
+            -kernel build/installer-out/esp/Image \
+            -initrd build/installer-out/esp/initramfs.img \
+            -append "console=ttyAMA0 rdinit=/init iceland.qemu_smoke=1 panic=-1" \
+            | tee build/installer-out/qemu-boot-smoke.log
+          grep -q "ICELAND_QEMU_PYTHON_OK" build/installer-out/qemu-boot-smoke.log
+          grep -q "ICELAND_QEMU_BOOT_SMOKE_PASS" build/installer-out/qemu-boot-smoke.log
+
       - name: Upload iceland-installer-img artifact
         uses: actions/upload-artifact@v4
         with:
@@ -164,4 +180,5 @@ jobs:
             build/installer-out/iceland-installer.img
             build/installer-out/build.json
             build/installer-out/initramfs.list
+            build/installer-out/qemu-boot-smoke.log
             build/installer-out/esp/

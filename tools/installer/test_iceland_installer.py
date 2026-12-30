@@ -19,6 +19,8 @@ import shngroot_assemble  # noqa: E402
 import setup_server  # noqa: E402
 import build_installer_img  # noqa: E402
 import stage_local_firmware  # noqa: E402
+import iceland_host  # noqa: E402
+import tablet_tx  # noqa: E402
 
 SYNTHETIC_SGDISK = """Disk /dev/sda: 124444672 sectors, 474.7 GiB
 Sector size (logical/physical): 4096/4096 bytes
@@ -212,6 +214,112 @@ class TestFirmwareStager(unittest.TestCase):
             self.assertFalse(rep['touch_ready'])
             self.assertFalse(rep['wifi_ready'])
             self.assertGreaterEqual(len(rep['missing_required']), 4)
+
+
+class TestIcelandHostAndTx(unittest.TestCase):
+    def test_framed_serial_and_generate_protected(self):
+        class FakeStream:
+            def __init__(self, lines):
+                self.lines = list(lines)
+                self.written = []
+            def write(self, data):
+                self.written.append(data.decode('utf-8'))
+            def flush(self):
+                pass
+            def readline(self):
+                if not self.lines:
+                    return b''
+                return self.lines.pop(0)
+
+        st = FakeStream([b'noise\n', b'BEGIN I1\n', b'hello\n', b'world\n', b'END I1 0\n'])
+        ser = iceland_host.FramedSerial(stream=st)
+        rc, out = ser.run('echo hi')
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, 'hello\nworld\n')
+        self.assertEqual(st.written, ['I1 echo hi\n'])
+
+        toml_text, warnings = iceland_host.generate_protected_toml(SYNTHETIC_SGDISK)
+        self.assertEqual(warnings, [])
+        self.assertIn('name = "rawdump"', toml_text)
+        self.assertNotIn('name = "userdata"', toml_text)
+
+    def test_tablet_tx_fail_closed_and_synthetic_full_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            esp = t / 'esp'
+            work = t / 'work'
+            env_src = t / 'env'
+            env_src.mkdir()
+            for fn in ('Image', 'initramfs.img', 'iceland.dtb', 'cmdline'):
+                (env_src / fn).write_bytes(b'X')
+
+            # Default must fail closed
+            tx_locked = tablet_tx.TabletTransaction('android-linux-macos', esp_mount=esp, work_dir=work)
+            with self.assertRaises(ValueError) as ctx:
+                tx_locked.check(SYNTHETIC_SGDISK)
+            self.assertIn('not yet hardware-verified', str(ctx.exception))
+
+            ran = []
+            steps = []
+            def fake_run(cmd):
+                ran.append(cmd)
+                if cmd[0] == 'sgdisk' and cmd[1].startswith('--backup='):
+                    Path(cmd[1].split('=', 1)[1]).write_bytes(b'GPTBAK')
+                return 0, 'ok'
+
+            def fake_asm(target, scratch, progress_cb=None):
+                return {'count': 3, 'image_bytes': 123456}
+
+            tx = tablet_tx.TabletTransaction(
+                'android-linux-macos',
+                esp_mount=esp,
+                work_dir=work,
+                run_cmd=fake_run,
+                assembler=fake_asm,
+                step_cb=lambda s, st: steps.append((s, st)),
+                allow_unverified_prefix=True,
+                env_source_dir=env_src,
+            )
+            tx.check(SYNTHETIC_SGDISK)
+            pinfo = tx.partition()
+            tx.download_and_assemble(t / 'unixnu.img', t / 'scratch')
+            binfo = tx.stage_boot(backup_dir=Path(pinfo['backup_dir']))
+
+            self.assertTrue((esp / 'EFI/UniXNU/unixnu.toml').is_file())
+            self.assertTrue((esp / 'EFI/iceland-installer/current/Image').is_file())
+            self.assertTrue((esp / 'EFI/iceland-installer/backup/backup.json').is_file())
+            self.assertTrue((esp / 'EFI/iceland-installer/install.log').is_file())
+            self.assertTrue(binfo['state']['finished'])
+            self.assertIn(('boot', 'done'), steps)
+            self.assertTrue(any(c[0] == 'mkfs.fat' for c in ran))
+
+            tablet_tx.set_default_system(esp, 'linux')
+            toml_txt = (esp / 'EFI/UniXNU/unixnu.toml').read_text(encoding='utf-8')
+            self.assertIn('default = "linux"', toml_txt)
+
+            res = tx.restore_android()
+            self.assertEqual(res['verified_files'], 1)
+
+    def test_boot_switch_cli(self):
+        from importlib.machinery import SourceFileLoader
+        import importlib.util
+        loader = SourceFileLoader('iceland_boot_switch', str(REPO / 'tools/boot-switch/iceland-boot-switch'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        bs = importlib.util.module_from_spec(spec)
+        loader.exec_module(bs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            esp = Path(tmp)
+            cfg_dir = esp / 'EFI/UniXNU'
+            cfg_dir.mkdir(parents=True)
+            sys.path.insert(0, str(REPO / 'boot/menu'))
+            import config as menu_config
+            (cfg_dir / 'unixnu.toml').write_text(menu_config.generate_unixnu_toml(('macos', 'linux', 'android')), encoding='utf-8')
+            self.assertEqual(bs.main(['--esp', str(esp), 'status']), 0)
+            self.assertEqual(bs.main(['--esp', str(esp), 'default', 'android']), 0)
+            self.assertIn('default = "android"', (cfg_dir / 'unixnu.toml').read_text(encoding='utf-8'))
+            # SDAM one-shot must fail closed (exit 2)
+            self.assertEqual(bs.main(['next', 'macos']), 2)
 
 
 if __name__ == '__main__':

@@ -89,7 +89,7 @@ PROBES = {
 PYTHON_CHECK = """
 import ctypes, sys
 sys.path.insert(0, '/opt/iceland/src/tools/installer')
-import setup_server, layout, apple_aea, shngroot_assemble
+import setup_server, layout, apple_aea, shngroot_assemble, tablet_tx, iceland_host
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 AESGCM(bytes(32)).encrypt(bytes(12), b'', b'')
 lib = shngroot_assemble._load_lzfse_lib()
@@ -227,6 +227,7 @@ def copy_sources(root: Path) -> None:
     for rel_dir, exclude_prefix in (
         ('scripts/unixnu', 'test_'),
         ('tools/installer', 'test_'),
+        ('tools/boot-switch', None),
         ('boot/menu', 'test_'),
         ('boards/iceland', None),
         ('profiles/os/macos-27.3-26C5035r', None),
@@ -239,7 +240,7 @@ def copy_sources(root: Path) -> None:
                 continue
             if exclude_prefix and p.name.startswith(exclude_prefix):
                 continue
-            if p.name == 'build_installer_img.py':
+            if p.name in ('build_installer_img.py', 'sim_web.py'):
                 continue
             target = dst / p.relative_to(REPO)
             target.parent.mkdir(parents=True, exist_ok=True)

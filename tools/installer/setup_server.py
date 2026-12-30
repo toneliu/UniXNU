@@ -16,6 +16,7 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import layout as iceland_layout  # noqa: E402
 import shngroot_assemble  # noqa: E402
+import tablet_tx  # noqa: E402
 
 BOARD = tomllib.loads((REPO / 'boards/iceland/board.toml').read_text(encoding='utf-8'))
 UI_BIN = '/bin/iceland-installer-ui'
@@ -176,6 +177,11 @@ class InstallerSession:
             self._connect_wifi(msg.get('ssid', ''), msg.get('psk', ''), msg.get('proxy', ''))
         elif action == 'confirm':
             self._run_install()
+        elif action == 'default_system':
+            target = msg.get('value', 'macos')
+            if not self.dry_run and Path('/run/setup-esp/EFI/UniXNU/unixnu.toml').is_file():
+                tablet_tx.set_default_system(Path('/run/setup-esp'), target)
+            self.emit(self.welcome_msg())
         elif action == 'back':
             self.emit(self.welcome_msg())
         elif action == 'reboot':
@@ -236,23 +242,69 @@ class InstallerSession:
                 'log': None,
             })
             return
-        self.emit({
-            'screen': 'progress',
-            'battery': read_battery()[0],
-            'charging': read_battery()[1],
-            'mode': self.mode,
-            'percent': 0,
-            'eta_s': None,
-            'steps': [
-                {'id': 'check', 'state': 'active'},
-                {'id': 'partition', 'state': 'pending'},
-                {'id': 'download', 'state': 'pending'},
-                {'id': 'assemble', 'state': 'pending'},
-                {'id': 'boot', 'state': 'pending'},
-            ],
-        })
+        steps_state = {s: 'pending' for s in ('check', 'partition', 'download', 'assemble', 'boot')}
+        steps_state['check'] = 'active'
+
+        def push_progress(percent: int, dl_done: int = 0, dl_total: int = 0) -> None:
+            steps = []
+            for sid, st in steps_state.items():
+                item = {'id': sid, 'state': st}
+                if sid == 'download' and st == 'active' and dl_total > 0:
+                    item.update({'done_bytes': dl_done, 'total_bytes': dl_total, 'rate_bps': None})
+                steps.append(item)
+            self.emit({
+                'screen': 'progress',
+                'battery': read_battery()[0],
+                'charging': read_battery()[1],
+                'mode': self.mode,
+                'percent': percent,
+                'eta_s': None,
+                'steps': steps,
+            })
+
+        def on_step(sid: str, st: str) -> None:
+            steps_state[sid] = st
+            done_cnt = sum(1 for v in steps_state.values() if v == 'done')
+            push_progress(min(99, done_cnt * 20))
+
+        def on_prog(sid: str, done: int, total: int) -> None:
+            pct = int(40 + 40 * (done / total)) if (sid == 'download' and total) else int(80 + 15 * (done / total) if total else 80)
+            push_progress(min(99, pct), done if sid == 'download' else 0, total if sid == 'download' else 0)
+
+        push_progress(0)
         if self.dry_run:
             self.emit({'screen': 'done', 'mode': self.mode, 'reboot_in': 0, 'reserved': [], 'note': None})
+            return
+
+        def worker() -> None:
+            try:
+                self.busy = True
+                tx = tablet_tx.TabletTransaction(
+                    self.selected_layout,
+                    esp_mount=Path('/run/setup-esp'),
+                    work_dir=Path('/run/iceland/tx'),
+                    progress_cb=on_prog,
+                    step_cb=on_step,
+                    env_source_dir=Path('/run/iceland/self-env'),
+                )
+                tx.check()
+                part_info = tx.partition()
+                unixnu_dev = f'{iceland_layout.CFG["disk"]}{next(p.number for p in tx.planned if p.name == iceland_layout.MACOS_NAME)}'
+                tx.download_and_assemble(Path(unixnu_dev), Path('/run/iceland/scratch'))
+                tx.stage_boot(backup_dir=Path(part_info['backup_dir']))
+                self.emit({
+                    'screen': 'done',
+                    'mode': self.mode,
+                    'reboot_in': 0,
+                    'reserved': ['linux'] if 'linux' in self.selected_layout else [],
+                    'note': None,
+                })
+            except Exception as exc:
+                self.emit({'screen': 'error', 'step': 'partition', 'detail': str(exc), 'log': None})
+            finally:
+                self.busy = False
+
+        threading.Thread(target=worker, daemon=True).start()
 
 
 def run_ui_loop() -> None:

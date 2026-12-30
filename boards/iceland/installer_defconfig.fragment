@@ -158,6 +158,10 @@ CONFIG_NLS_CODEPAGE_437=y
 CONFIG_NLS_ISO8859_1=y
 CONFIG_NLS_UTF8=y
 
+# PL011 UART console (for QEMU virt kernel boot smoke verification)
+CONFIG_SERIAL_AMBA_PL011=y
+CONFIG_SERIAL_AMBA_PL011_CONSOLE=y
+
 # NT36536 SPI touch (built as loadable module for runtime firmware staging)
 CONFIG_SPI=y
 CONFIG_SPI_QCOM_GENI=y

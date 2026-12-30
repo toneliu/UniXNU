@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Unified boot switcher CLI for OnePlus Pad 3 Pro (OPD2513 / iceland).
+
+Supports macOS and Linux with zero third-party dependencies:
+  iceland-boot-switch [--esp DIR] status | list
+  iceland-boot-switch [--esp DIR] default <macos|linux|android>
+  iceland-boot-switch next <macos|linux|android|menu>   (fail-closed until SDAM verified)
+"""
+import argparse
+from pathlib import Path
+import sys
+import tomllib
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'boot/menu'))
+import config as menu_config  # noqa: E402
+
+BOARD_TOML = REPO / 'boards/iceland/board.toml'
+DEFAULT_ESP_MOUNTS = (
+    Path('/Volumes/MACOS_ESP'),
+    Path('/boot/efi'),
+    Path('/run/esp'),
+    Path('/run/setup-esp'),
+)
+
+
+def find_esp(explicit: Path | None) -> Path:
+    if explicit is not None:
+        return explicit
+    for cand in DEFAULT_ESP_MOUNTS:
+        if (cand / 'EFI/UniXNU/unixnu.toml').is_file():
+            return cand
+    raise SystemExit(
+        'Could not locate mounted MACOS_ESP containing EFI/UniXNU/unixnu.toml. '
+        'Pass --esp /path/to/MACOS_ESP explicitly.'
+    )
+
+
+def sdam_write_enabled() -> bool:
+    if not BOARD_TOML.is_file():
+        return False
+    cfg = tomllib.loads(BOARD_TOML.read_text(encoding='utf-8'))
+    return bool(cfg.get('boot', {}).get('sdam_write_enabled', False))
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--esp', type=Path, help='Mounted MACOS_ESP directory')
+    sub = p.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('status', help='Show installed OS entries, persistent default, and SDAM status')
+    sub.add_parser('list', help='Alias for status')
+    sd = sub.add_parser('default', help='Change persistent default OS in EFI/UniXNU/unixnu.toml')
+    sd.add_argument('system', choices=('macos', 'linux', 'android'))
+    sn = sub.add_parser('next', help='Set one-shot next boot target via PMIC SDAM (fail-closed until verified)')
+    sn.add_argument('target', choices=('macos', 'linux', 'android', 'menu'))
+    args = p.parse_args(argv)
+
+    if args.cmd == 'next':
+        if not sdam_write_enabled():
+            print(
+                'REFUSED: PMK8850 SDAM writes are disabled on OPD2513 (sdam_write_enabled=false). '
+                'Note: sdam@7100 offset 0x50 is occupied by bob1-off-mode-enable on OPD2513; '
+                'use `iceland-boot-switch default <os>` to edit EFI/UniXNU/unixnu.toml safely.',
+                file=sys.stderr,
+            )
+            return 2
+        raise SystemExit('SDAM writer backend is not yet implemented for verified OPD2513 offsets.')
+
+    esp = find_esp(args.esp)
+    cfg_path = esp / 'EFI/UniXNU/unixnu.toml'
+    if not cfg_path.is_file():
+        raise SystemExit(f'Missing {cfg_path}')
+
+    if args.cmd in ('status', 'list'):
+        info = menu_config.parse_unixnu_toml(cfg_path.read_text(encoding='utf-8'))
+        for sys_id in info['systems']:
+            mark = '*' if sys_id == info['default'] else ' '
+            print(f'{mark} {sys_id}')
+        print(f'timeout={info["timeout"]}')
+        print(f'sdam_one_shot={"enabled" if sdam_write_enabled() else "disabled (sdam_write_enabled=false)"}')
+        return 0
+
+    if args.cmd == 'default':
+        updated = menu_config.set_default_system(cfg_path.read_text(encoding='utf-8'), args.system)
+        tmp = cfg_path.with_suffix('.toml.tmp')
+        tmp.write_text(updated, encoding='utf-8')
+        tmp.replace(cfg_path)
+        print(f'default={args.system} ({cfg_path})')
+        return 0
+
+    return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
