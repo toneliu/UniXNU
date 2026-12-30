@@ -31,18 +31,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build tools (meson, ninja, cmake, ccache, bison, flex, llvm@21)
+      - name: Install build tools (fast wheels + minimal brew, skip llvm@21 source build)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           set -euo pipefail
-          brew update --quiet || true
-          brew install meson ninja cmake ccache bison flex
-          brew install llvm@21 || echo "::warning::llvm@21 unavailable via Homebrew; CMake will build llvm-tblgen from source"
-          python3 -m pip install --break-system-packages --quiet mako pyyaml packaging || \
-            python3 -m pip install --quiet mako pyyaml packaging
-          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
-          if LLVM21_PREFIX="$(brew --prefix llvm@21 2>/dev/null)" && [ -d "$LLVM21_PREFIX/bin" ]; then
-            echo "$LLVM21_PREFIX/bin" >> "$GITHUB_PATH"
+          # On x86_64 macos-26-intel (tahoe), Homebrew compiles llvm@21 from source (~45+ min).
+          # Install meson/ninja via pip wheels and only fetch missing tiny brew formulae.
+          python3 -m pip install --break-system-packages --quiet meson ninja mako pyyaml packaging || \
+            python3 -m pip install --quiet meson ninja mako pyyaml packaging
+          MISSING=""
+          for pkg in cmake ccache; do
+            if ! command -v "$pkg" >/dev/null 2>&1; then
+              MISSING="$MISSING $pkg"
+            fi
+          done
+          if ! brew list --versions bison >/dev/null 2>&1; then
+            MISSING="$MISSING bison"
+          fi
+          if [ -n "$MISSING" ]; then
+            brew install $MISSING
+          fi
+          if [ -d "$(brew --prefix bison)/bin" ]; then
+            echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           fi
 
       - name: Cache TurnipMetal downloads and ccache
