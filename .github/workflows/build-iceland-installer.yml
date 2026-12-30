@@ -121,7 +121,9 @@ jobs:
             CONFIG_TOUCHSCREEN_NT36536_SPI=m \
             CONFIG_ATH12K=m \
             CONFIG_POWER_SEQUENCING_QCOM_WCN=y \
-            CONFIG_GUNYAH_WATCHDOG=y; do
+            CONFIG_GUNYAH_WATCHDOG=y \
+            CONFIG_SERIAL_AMBA_PL011=y \
+            CONFIG_SERIAL_AMBA_PL011_CONSOLE=y; do
             grep -qx "$sym" linux/.config || { echo "MISSING REQUIRED CONFIG: $sym"; grep "^${sym%%=*}" linux/.config || true; exit 1; }
           done
           echo "All required SM8850P Kconfig symbols verified."
@@ -159,11 +161,11 @@ jobs:
       - name: Run full ARM64 QEMU kernel boot smoke test
         run: |
           set -o pipefail
-          timeout 90 qemu-system-aarch64 \
-            -M virt -cpu cortex-a57 -m 512M -nographic -no-reboot \
+          timeout 180 qemu-system-aarch64 \
+            -M virt -cpu cortex-a57 -smp 2 -m 1024M -nographic -no-reboot -nic none \
             -kernel build/installer-out/esp/Image \
             -initrd build/installer-out/esp/initramfs.img \
-            -append "console=ttyAMA0 rdinit=/init iceland.qemu_smoke=1 panic=-1" \
+            -append "earlycon=pl011,0x09000000 console=ttyAMA0 rdinit=/init iceland.qemu_smoke=1 panic=-1" \
             | tee build/installer-out/qemu-boot-smoke.log
           grep -q "ICELAND_QEMU_PYTHON_OK" build/installer-out/qemu-boot-smoke.log
           grep -q "ICELAND_QEMU_BOOT_SMOKE_PASS" build/installer-out/qemu-boot-smoke.log
