@@ -40,11 +40,11 @@ on:
       soc_repository:
         description: SM8850 SoC repository as owner/name (checked out as UniXNU-sm8850-common/)
         required: true
-        default: venjoyy/UniXNU-sm8850-common-ci
+        default: toneliu/UniXNU-sm8850-common-ci
       soc_ref:
         description: SoC repository ref
         required: true
-        default: iceland-wsl-payload
+        default: ci-fix
       uefi_repository:
         description: UEFI repository as owner/name
         required: true
@@ -163,8 +163,13 @@ jobs:
           ld.lld --version
           ls -la /usr/local/opt/zstd/lib/libzstd.1.dylib
           ln -sfn /usr/local/opt/llvm@20 /usr/local/opt/llvm 2>/dev/null || sudo ln -sfn /usr/local/opt/llvm@20 /usr/local/opt/llvm
-          brew install bison mtools dtc glslang
-          echo "$(brew --prefix glslang)/bin" >> "$GITHUB_PATH"
+          brew install bison mtools dtc
+          # Prebuilt official Khronos universal glslang (avoids ~43 min source build on x86_64)
+          mkdir -p "$RUNNER_TEMP/glslang-pkg"
+          curl -fsSL --retry 3 https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz -o "$RUNNER_TEMP/glslang.tar.gz"
+          tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$RUNNER_TEMP/glslang-pkg"
+          chmod 755 "$RUNNER_TEMP/glslang-pkg/bin/glslangValidator"
+          echo "$RUNNER_TEMP/glslang-pkg/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           if ! command -v unifdef >/dev/null; then
             brew install unifdef
