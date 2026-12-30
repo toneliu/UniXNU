@@ -13,7 +13,7 @@
   },
   "turnipmetal": {
     "repository": "https://github.com/yzddmr6/TurnipMetal.git",
-    "commit": "39d81f48e0e8fc7e17021750aa2b6c7fb643c679",
+    "commit": "39d81f482b9b9487c342f113470ca6cd59a47a90",
     "tag": "v1.1.0",
     "license": "BSD-2-Clause-Patent"
   },
