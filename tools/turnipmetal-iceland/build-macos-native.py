@@ -164,6 +164,8 @@ def fetch_mesa(repo: Path, store: Path, tree: Path):
     (darwin_dir / 'backend').mkdir(parents=True)
     shutil.copy2(repo / 'shader_abi.h', darwin_dir / 'shader_abi.h')
     shutil.copy2(repo / 'nir_commands.h', darwin_dir / 'nir_commands.h')
+    if (repo / 'gpu_abi.h').is_file():
+        shutil.copy2(repo / 'gpu_abi.h', darwin_dir / 'backend/gpu_abi.h')
     for f in (repo / 'backend').iterdir():
         if f.is_file():
             shutil.copy2(f, darwin_dir / 'backend' / f.name)
