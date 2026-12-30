@@ -1,4 +1,4 @@
-name: macos-label-probe
+name: macos-intel-probe
 on:
   workflow_dispatch:
 permissions:
@@ -8,16 +8,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15, macos-27]
+        os: [macos-latest, macos-13, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - name: info
         run: |
-          uname -a
+          uname -m
           sw_vers
           df -h /
           ls -d /Applications/Xcode_*.app || true
-          xcrun --sdk macosx --show-sdk-path || true
           xcrun --sdk macosx --show-sdk-version || true
           ls "$(xcrun --sdk macosx --show-sdk-path 2>/dev/null)/System/Library/PrivateFrameworks/IOGPU.framework/IOGPU.tbd" || true
+          which brew || true
+          brew --prefix 2>/dev/null || true
