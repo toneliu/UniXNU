@@ -131,8 +131,10 @@ jobs:
               bp = pathlib.Path(td) / 'lld@20/20.1.8/bin/ld.lld'
               b = bp.read_bytes(); ph = b'@@HOMEBREW_PREFIX@@'
               assert ph in b
-              bp.write_bytes(b.replace(ph, b'/usr/local' + b'\0' * (len(ph) - len('/usr/local'))))
-              bp.chmod(0o755)
+              patched = bp.with_name('ld.lld.new')
+              patched.write_bytes(b.replace(ph, b'/usr/local' + b'\0' * (len(ph) - len('/usr/local'))))
+              patched.chmod(0o755)
+              patched.replace(bp)
               subprocess.run(['codesign', '--force', '--sign', '-', str(bp)], check=True)
               dest = pathlib.Path('/usr/local/Cellar')
               subprocess.run(['sudo', 'mkdir', '-p', str(dest / 'lld@20')], check=True)
