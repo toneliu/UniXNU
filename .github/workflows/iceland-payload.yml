@@ -36,7 +36,7 @@ on:
       device_ref:
         description: Device repository ref
         required: true
-        default: iceland-wsl-payload
+        default: feat/v2026.12.30-wsl-payload
       soc_repository:
         description: SM8850 SoC repository as owner/name (checked out as UniXNU-sm8850-common/)
         required: true
@@ -48,11 +48,16 @@ on:
       uefi_repository:
         description: UEFI repository as owner/name
         required: true
-        default: UniXNU/uefi-iceland
+        default: toneliu/uefi-iceland
       uefi_ref:
         description: UEFI repository ref
         required: true
-        default: iceland
+        default: feat/iceland-boot-menu
+      use_menu_uefi:
+        description: Build and embed Phase 1B multi-OS graphical menu SILICIUM_UEFI.fd and UniXNU.efi
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -71,7 +76,180 @@ defaults:
     shell: bash
 
 jobs:
+  uefi-menu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    if: ${{ inputs.use_menu_uefi != false }}
+    steps:
+      - name: Check out UEFI repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.uefi_repository }}
+          ref: ${{ inputs.uefi_ref }}
+          path: uefi-iceland
+          persist-credentials: false
+
+      - name: Initialize required submodules (skip Binaries)
+        working-directory: uefi-iceland
+        run: |
+          git submodule sync -- Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          git submodule update --init --depth 1 -- \
+            Common/Mu \
+            Common/Mu_OEM_Sample \
+            Mu_Basecore \
+            Silicium-ACPI \
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          git -C Mu_Basecore submodule update --init --depth 1 -- \
+            BaseTools/Source/C/BrotliCompress/brotli \
+            MdeModulePkg/Library/BrotliCustomDecompressLib/brotli \
+            MdePkg/Library/BaseFdtLib/libfdt || \
+            git -C Mu_Basecore submodule update --init --depth 1
+
+      - name: Check out current UniXNU repository
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU
+          persist-credentials: false
+
+      - name: Initialize DarwinBoot submodule in UniXNU
+        working-directory: UniXNU
+        run: |
+          git submodule update --init --depth 1 -- drivers/DarwinBoot
+          ls -la drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.inf
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld llvm nasm acpica-tools uuid-dev \
+            gcc-aarch64-linux-gnu python3 dosfstools mtools gzip
+
+      - name: Run host unit tests (Python + C)
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s UniXNU/boot/menu -p 'test_*.py' -v
+          gcc -Wall -Wextra -Werror \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_iceland_buttons_logic.c \
+            -o /tmp/t_btn && /tmp/t_btn
+          gcc -Wall -Wextra -Werror \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_guardian_decoupling.c \
+            -o /tmp/t_grd && /tmp/t_grd
+          gcc -Wall -Wextra -Werror -IUniXNU/package/UniXNUPkg/Library/UniXNULib \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_picker_logic.c \
+            -o /tmp/t_pkr && /tmp/t_pkr
+          gcc -Wall -Wextra -Werror \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_ufs_gpt_windows.c \
+            -o /tmp/t_gpt && /tmp/t_gpt
+          gcc -Wall -Wextra -Werror -IUniXNU/package/UniXNUPkg/Library/UniXNULib \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_boot_guard_launcher.c \
+            -o /tmp/t_grd2 && /tmp/t_grd2
+          gcc -Wall -Wextra -Werror -DICELAND_HOST_TEST -IUniXNU/package/UniXNUPkg/Library/UniXNULib \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_iceland_touch_protocol.c \
+            UniXNU/package/UniXNUPkg/Library/UniXNULib/IcelandNvtProtocol.c \
+            -o /tmp/t_tch && /tmp/t_tch
+
+      - name: Build EDK2 BaseTools
+        run: |
+          make -C uefi-iceland/Mu_Basecore/BaseTools/Source/C -j"$(nproc)"
+
+      - name: Build SILICIUM_UEFI.fd and UniXNU.efi (icelandPkg DEBUG CLANGPDB)
+        run: |
+          set -euo pipefail
+          UEFI="$PWD/uefi-iceland"
+          UNIXNU="$PWD/UniXNU"
+          EDK2="$UEFI/Mu_Basecore"
+          TOOLS="$EDK2/BaseTools"
+          CONF="$PWD/edk2-conf"
+          mkdir -p "$CONF"
+          cp "$TOOLS/Conf/target.template" "$CONF/target.txt"
+          cp "$TOOLS/Conf/tools_def.template" "$CONF/tools_def.txt"
+          cp "$TOOLS/Conf/build_rule.template" "$CONF/build_rule.txt"
+
+          CLANG_BIN="$(dirname "$(command -v clang)")/"
+          export WORKSPACE="$UEFI"
+          export EDK_TOOLS_PATH="$TOOLS"
+          export CONF_PATH="$CONF"
+          export PYTHON_COMMAND=python3
+          export CLANG_BIN
+          export PACKAGES_PATH="$UEFI:$UEFI/Platforms/OnePlus:$UNIXNU/package:$UNIXNU/drivers/DarwinBoot:$EDK2:$UEFI/Common/Mu:$UEFI/Common/Mu_OEM_Sample:$UEFI/Silicon/Qualcomm:$UEFI/Silicon/Silicium:$UEFI/Silicium-ACPI:$UEFI/Silicium-ACPI/Platforms/OnePlus:$UEFI/Silicium-ACPI/Silicon/Qualcomm"
+          export PATH="$TOOLS/BinWrappers/PosixLike:$TOOLS/Source/C/bin:$PATH"
+
+          cd "$UEFI"
+          build \
+            -p Platforms/OnePlus/icelandPkg/iceland.dsc \
+            -a AARCH64 \
+            -b DEBUG \
+            -t CLANGPDB \
+            -n "$(nproc)" \
+            -D FD_BASE=0xC6900000 \
+            -D FD_SIZE=0x300000 \
+            -D FD_BLOCKS=768 \
+            -D ENABLE_SECUREBOOT=0 \
+            -D MEMORY_PROTECTION=TRUE \
+            -D SHIP_MODE=FALSE \
+            -D DEVICE_MODEL=iceland \
+            -D BUILDID_STRING=iceland-boot-menu \
+            -D OPD2513_UFS_AUTOREBOOT=0 \
+            -D OPD2513_WDT_SELFTEST=0
+
+      - name: Stage Phase 3 UEFI outputs and manifest
+        env:
+          UEFI_REF: ${{ inputs.uefi_ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          UEFI="$PWD/uefi-iceland"
+          FD="$UEFI/Build/icelandPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          test -f "$FD"
+          test "$(stat -c%s "$FD")" -eq 3145728
+          cp "$FD" out/SILICIUM_UEFI.fd
+
+          for mod in IcelandButtonsDxe.efi Opd2513UfsLogDxe.efi IcelandLaunchDxe.efi UniXNU.efi; do
+            HIT="$(find "$UEFI/Build/icelandPkg/DEBUG_CLANGPDB/AARCH64" -name "$mod" | head -n 1)"
+            echo "check $mod -> ${HIT:-MISSING}"
+            test -n "$HIT"
+            if [ "$mod" = "UniXNU.efi" ]; then
+              cp "$HIT" out/UniXNU.efi
+            fi
+          done
+
+          python3 - <<'PY'
+          import hashlib, json, os
+          def sha(p):
+              h = hashlib.sha256()
+              with open(p, "rb") as f:
+                  for b in iter(lambda: f.read(1 << 20), b""):
+                      h.update(b)
+              return h.hexdigest()
+          manifest = {
+              "model": "OPD2513",
+              "stage": "phase3-unified-uefi",
+              "uefi_ref": os.environ.get("UEFI_REF"),
+              "fd_bytes": os.path.getsize("out/SILICIUM_UEFI.fd"),
+              "fd_sha256": sha("out/SILICIUM_UEFI.fd"),
+              "unixnu_efi_bytes": os.path.getsize("out/UniXNU.efi"),
+              "unixnu_efi_sha256": sha("out/UniXNU.efi"),
+              "hardware_tested": False,
+          }
+          with open("out/uefi-manifest.json", "w") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Upload Phase 3 menu UEFI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iceland-phase3-uefi
+          path: |
+            out/SILICIUM_UEFI.fd
+            out/UniXNU.efi
+            out/uefi-manifest.json
+          if-no-files-found: error
+
   payload:
+    needs: [uefi-menu]
+    if: ${{ always() && (needs.uefi-menu.result == 'success' || needs.uefi-menu.result == 'skipped') }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     env:
@@ -270,12 +448,20 @@ jobs:
           ls -lh "$RUNNER_TEMP/data.dbr"
           df -h "$RUNNER_TEMP"
 
+      - name: Download Phase 1B multi-OS menu UEFI artifact
+        if: ${{ inputs.use_menu_uefi != false }}
+        uses: actions/download-artifact@v4
+        with:
+          name: iceland-phase3-uefi
+          path: ${{ runner.temp }}/menu-uefi
+
       - name: Build the payload (GPU addon, owner trust bundle, payload FAT volume)
         env:
           GITHUB_TOKEN: ${{ github.token }}
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           UNIXNU_OS_ROOT: ${{ runner.temp }}/osroot
           UNIXNU_TRUST_MODULES: ${{ runner.temp }}/bundle/trust
+          UNIXNU_BOOT_MENU_THEME: picker
         run: |
           set -euo pipefail
           test -n "$UNIXNU_UNIQUE_CHIP_ID"
@@ -283,11 +469,54 @@ jobs:
           cat "$WORK/payload/payload.json"
 
       - name: Pack the boot image
+        env:
+          USE_MENU_UEFI: ${{ inputs.use_menu_uefi }}
         run: |
           set -euo pipefail
-          ./unixnu bootimg --fd "$RUNNER_TEMP/bundle/SILICIUM_UEFI.fd" --dtb "$UNIXNU_DTB"
+          if [ "${USE_MENU_UEFI:-true}" != "false" ] && [ -f "$RUNNER_TEMP/menu-uefi/SILICIUM_UEFI.fd" ]; then
+            FD_PATH="$RUNNER_TEMP/menu-uefi/SILICIUM_UEFI.fd"
+          else
+            FD_PATH="$RUNNER_TEMP/bundle/SILICIUM_UEFI.fd"
+          fi
+          echo "Using FD: $FD_PATH"
+          sha256sum "$FD_PATH"
+          ./unixnu bootimg --fd "$FD_PATH" --dtb "$UNIXNU_DTB"
           ls -lh "$WORK/boot/"
           cat "$WORK/boot/boot.json" || true
+
+      - name: Pack and verify iceland-esp-bundle
+        if: ${{ inputs.use_menu_uefi != false }}
+        env:
+          DEVICE_REF: ${{ inputs.device_ref }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/extracted-payloads" "$RUNNER_TEMP/esp-bundle"
+          mkdir -p "$RUNNER_TEMP/extracted-payloads"
+          mcopy -i "$WORK/payload/payload.img" -s ::/EFI/UniXNU/Payloads "$RUNNER_TEMP/extracted-payloads"
+          ls -lh "$RUNNER_TEMP/extracted-payloads/Payloads"
+          FD_SHA="$(sha256sum "$RUNNER_TEMP/menu-uefi/SILICIUM_UEFI.fd" | awk '{print $1}')"
+          python3 tools/installer/esp_bundle.py pack \
+            --uni-efi "$RUNNER_TEMP/menu-uefi/UniXNU.efi" \
+            --payload-dir "$RUNNER_TEMP/extracted-payloads/Payloads" \
+            --out "$RUNNER_TEMP/esp-bundle" \
+            --systems macos,android \
+            --boot-theme picker \
+            --boot-lang zh \
+            --uefi-fd-sha256 "$FD_SHA" \
+            --device-ref "$DEVICE_REF"
+          python3 tools/installer/esp_bundle.py verify "$RUNNER_TEMP/esp-bundle"
+          tar -czf "$RUNNER_TEMP/iceland-esp-bundle.tar.gz" -C "$RUNNER_TEMP" esp-bundle
+          ls -lh "$RUNNER_TEMP/iceland-esp-bundle.tar.gz"
+
+      - name: Upload the ESP bundle
+        if: ${{ inputs.use_menu_uefi != false }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iceland-esp-bundle
+          path: |
+            ${{ runner.temp }}/iceland-esp-bundle.tar.gz
+            ${{ runner.temp }}/esp-bundle/esp-manifest.json
+          if-no-files-found: error
 
       - name: Upload the boot image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

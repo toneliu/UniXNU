@@ -22,7 +22,7 @@ if grep -qw 'iceland.qemu_smoke=1' /proc/cmdline; then
     /bin/busybox --help | head -n 1
     /bin/iceland-installer-ui --help 2>&1 || true
     ls -1 /lib/modules/*.ko 2>/dev/null || true
-    if python3 -c "import sys; sys.path.insert(0, '/opt/iceland/src/tools/installer'); import setup_server, layout, apple_aea, shngroot_assemble, tablet_tx, iceland_host; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; AESGCM(bytes(32)).encrypt(bytes(12), b'', b''); assert shngroot_assemble._load_lzfse_lib() is not None; print('ICELAND_QEMU_PYTHON_OK')"; then
+    if python3 -c "import sys; sys.path.insert(0, '/opt/iceland/src/tools/installer'); import setup_server, layout, apple_aea, shngroot_assemble, tablet_tx, iceland_host, esp_bundle; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; AESGCM(bytes(32)).encrypt(bytes(12), b'', b''); assert shngroot_assemble._load_lzfse_lib() is not None; print('ICELAND_QEMU_PYTHON_OK')"; then
         echo "ICELAND_QEMU_BOOT_SMOKE_PASS"
     else
         echo "ICELAND_QEMU_BOOT_SMOKE_FAIL"

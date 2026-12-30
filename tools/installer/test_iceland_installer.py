@@ -21,6 +21,7 @@ import build_installer_img  # noqa: E402
 import stage_local_firmware  # noqa: E402
 import iceland_host  # noqa: E402
 import tablet_tx  # noqa: E402
+import esp_bundle  # noqa: E402
 
 SYNTHETIC_SGDISK = """Disk /dev/sda: 124444672 sectors, 474.7 GiB
 Sector size (logical/physical): 4096/4096 bytes
@@ -320,6 +321,92 @@ class TestIcelandHostAndTx(unittest.TestCase):
             self.assertIn('default = "android"', (cfg_dir / 'unixnu.toml').read_text(encoding='utf-8'))
             # SDAM one-shot must fail closed (exit 2)
             self.assertEqual(bs.main(['next', 'macos']), 2)
+
+    def test_esp_bundle_pack_verify_deploy_and_rotate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            pdir = t / 'payloads'
+            pdir.mkdir()
+            for name in esp_bundle.REQUIRED_PAYLOADS:
+                (pdir / name).write_bytes(f'DATA-{name}'.encode())
+            (pdir / 'scratch-data.img').write_bytes(b'SCRATCH')
+
+            efi_v1 = t / 'UniXNU-v1.efi'
+            efi_v1.write_bytes(b'EFI-BINARY-V1')
+            b1 = t / 'bundle-v1'
+            manifest = esp_bundle.pack_esp_bundle(
+                efi_v1, pdir, b1, systems=('macos', 'android'),
+                uefi_fd_sha256='aa' * 32, device_ref='feat/v2026.12.30-wsl-payload',
+            )
+            self.assertFalse(manifest['proprietary_firmware_embedded'])
+            self.assertFalse(manifest['hardware_tested'])
+            esp_bundle.verify_esp_bundle(b1)
+
+            esp = t / 'esp'
+            rec1 = esp_bundle.deploy_esp_bundle(b1, esp)
+            self.assertFalse(rec1['rotated_prev'])
+            self.assertEqual((esp / 'EFI/UniXNU/UniXNU.efi').read_bytes(), b'EFI-BINARY-V1')
+            self.assertFalse((esp / 'EFI/UniXNU/UniXNU.prev.efi').exists())
+
+            # Second deploy with new UniXNU.efi rotates old one to UniXNU.prev.efi
+            efi_v2 = t / 'UniXNU-v2.efi'
+            efi_v2.write_bytes(b'EFI-BINARY-V2')
+            b2 = t / 'bundle-v2'
+            esp_bundle.pack_esp_bundle(efi_v2, pdir, b2, systems=('macos', 'android'))
+            rec2 = esp_bundle.deploy_esp_bundle(b2, esp)
+            self.assertTrue(rec2['rotated_prev'])
+            self.assertEqual((esp / 'EFI/UniXNU/UniXNU.efi').read_bytes(), b'EFI-BINARY-V2')
+            self.assertEqual((esp / 'EFI/UniXNU/UniXNU.prev.efi').read_bytes(), b'EFI-BINARY-V1')
+
+            # Tamper must fail verification
+            (b2 / 'EFI/UniXNU/Payloads/kernel.macho').write_bytes(b'TAMPERED')
+            with self.assertRaises(ValueError):
+                esp_bundle.verify_esp_bundle(b2)
+
+            # Missing required payload must fail verification
+            (b1 / 'EFI/UniXNU/Payloads/kernel.macho.gpuaddon').unlink()
+            with self.assertRaises(FileNotFoundError):
+                esp_bundle.verify_esp_bundle(b1)
+
+    def test_tablet_tx_and_host_dry_run_with_esp_bundle(self):
+        import io as _io
+        import json as _json
+        import contextlib
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            pdir = t / 'payloads'
+            pdir.mkdir()
+            for name in esp_bundle.REQUIRED_PAYLOADS:
+                (pdir / name).write_bytes(f'PL-{name}'.encode())
+            efi = t / 'UniXNU.efi'
+            efi.write_bytes(b'EFI-PHASE3')
+            bdir = t / 'bundle'
+            esp_bundle.pack_esp_bundle(efi, pdir, bdir, systems=('macos', 'android'))
+
+            # Test TabletTransaction.stage_boot with esp_bundle_dir
+            esp = t / 'esp'
+            seed = esp / 'EFI/UniXNU/UniXNU.efi'
+            seed.parent.mkdir(parents=True)
+            seed.write_bytes(b'EFI-OLD')
+            tx = tablet_tx.TabletTransaction(
+                'android-macos', esp_mount=esp, work_dir=t / 'work',
+                allow_unverified_prefix=True, esp_bundle_dir=bdir,
+            )
+            info = tx.stage_boot()
+            self.assertTrue(info['state']['esp_deployed']['rotated_prev'])
+            self.assertEqual((esp / 'EFI/UniXNU/UniXNU.efi').read_bytes(), b'EFI-PHASE3')
+            self.assertEqual((esp / 'EFI/UniXNU/UniXNU.prev.efi').read_bytes(), b'EFI-OLD')
+
+            # Test iceland_host.py dry-run-install CLI
+            ns = type('Args', (), {'layout': 'android-macos', 'esp_bundle': bdir, 'out': t / 'dry'})()
+            buf = _io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = iceland_host.cmd_dry_run_install(ns)
+            self.assertEqual(rc, 0)
+            summary = _json.loads(buf.getvalue())
+            self.assertFalse(summary['hardware_io'])
+            self.assertTrue(summary['prev_efi_rotated'])
+            self.assertTrue(summary['state_finished'])
 
 
 if __name__ == '__main__':

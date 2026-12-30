@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - feat/iceland-installer
+      - feat/iceland-phase3-unified
 
 jobs:
   ui-and-tests:

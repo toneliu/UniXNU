@@ -89,7 +89,7 @@ PROBES = {
 PYTHON_CHECK = """
 import ctypes, sys
 sys.path.insert(0, '/opt/iceland/src/tools/installer')
-import setup_server, layout, apple_aea, shngroot_assemble, tablet_tx, iceland_host
+import setup_server, layout, apple_aea, shngroot_assemble, tablet_tx, iceland_host, esp_bundle
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 AESGCM(bytes(32)).encrypt(bytes(12), b'', b'')
 lib = shngroot_assemble._load_lzfse_lib()

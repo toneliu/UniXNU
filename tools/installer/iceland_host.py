@@ -18,13 +18,18 @@ import re
 import select
 import shlex
 import sys
+import tempfile
 import termios
 import time
 import tty
 import zlib
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO / 'boot/menu'))
+import config as menu_config  # noqa: E402
+import esp_bundle  # noqa: E402
 import layout as iceland_layout  # noqa: E402
 
 CHUNK = 4 << 20
@@ -300,6 +305,108 @@ def cmd_simple(args) -> int:
         return rc
 
 
+def cmd_stage_esp(args) -> int:
+    record = esp_bundle.deploy_esp_bundle(args.bundle, args.target_esp)
+    if args.systems:
+        systems = tuple(s.strip() for s in args.systems.split(',') if s.strip())
+        toml_path = args.target_esp / 'EFI/UniXNU/unixnu.toml'
+        toml_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = toml_path.with_name(toml_path.name + '.tmp')
+        tmp.write_text(menu_config.generate_unixnu_toml(systems), encoding='utf-8')
+        tmp.replace(toml_path)
+        record['systems'] = list(systems)
+    print(json.dumps(record, indent=2))
+    return 0
+
+
+SYNTHETIC_DRY_RUN_SGDISK = """Disk /dev/sda: 124444672 sectors, 474.7 GiB
+Sector size (logical/physical): 4096/4096 bytes
+Disk identifier (GUID): 11111111-2222-3333-4444-555555555555
+Partition table holds up to 128 entries
+Main partition table begins at sector 2 and ends at sector 5
+First usable sector is 6, last usable sector is 124444666
+Partitions will be aligned on 2048-sector boundaries
+Total free space is 0 sectors (0 bytes)
+
+Number  Start (sector)    End (sector)  Size       Code  Name
+   1               6               7   8.0 KiB     FFFF  ssd
+  11           49736          115271   256.0 MiB   FFFF  rawdump
+  14          369388         3617585   12.4 GiB    FFFF  super
+  15         3617586       124444666   460.9 GiB   FFFF  userdata
+"""
+
+
+def cmd_dry_run_install(args) -> int:
+    import tablet_tx
+
+    def _run_in(root: Path) -> dict:
+        esp = root / 'esp'
+        work = root / 'work'
+        env_src = root / 'env'
+        env_src.mkdir(parents=True, exist_ok=True)
+        for fn in ('Image', 'initramfs.img', 'iceland.dtb', 'cmdline'):
+            (env_src / fn).write_bytes(b'DRYRUN')
+
+        if args.esp_bundle:
+            seed_efi = esp / 'EFI/UniXNU/UniXNU.efi'
+            seed_efi.parent.mkdir(parents=True, exist_ok=True)
+            seed_efi.write_bytes(b'PREVIOUS-UNIXNU-EFI-PLACEHOLDER')
+
+        ran_cmds: list[list[str]] = []
+        steps: list[tuple[str, str]] = []
+
+        def fake_run(cmd: list[str]) -> tuple[int, str]:
+            ran_cmds.append(cmd)
+            if cmd[0] == 'sgdisk' and cmd[1].startswith('--backup='):
+                Path(cmd[1].split('=', 1)[1]).write_bytes(b'SYNTHETIC-GPT-BACKUP')
+            return 0, 'ok'
+
+        def fake_asm(target: Path, scratch: Path, progress_cb=None) -> dict:
+            return {'count': 3, 'image_bytes': 123456, 'synthetic': True}
+
+        tx = tablet_tx.TabletTransaction(
+            args.layout,
+            esp_mount=esp,
+            work_dir=work,
+            run_cmd=fake_run,
+            assembler=fake_asm,
+            step_cb=lambda s, st: steps.append((s, st)),
+            allow_unverified_prefix=True,
+            env_source_dir=env_src,
+            esp_bundle_dir=args.esp_bundle,
+        )
+        check_info = tx.check(SYNTHETIC_DRY_RUN_SGDISK)
+        part_info = tx.partition()
+        asm_info = tx.download_and_assemble(root / 'unixnu.img', root / 'scratch')
+        boot_info = tx.stage_boot(backup_dir=Path(part_info['backup_dir']))
+
+        prev_rotated = (esp / 'EFI/UniXNU/UniXNU.prev.efi').is_file()
+        return {
+            'mode': 'offline_dry_run',
+            'hardware_io': False,
+            'hardware_tested': False,
+            'layout': args.layout,
+            'partitions': check_info['partitions'],
+            'commands_run': len(ran_cmds),
+            'assembled': asm_info,
+            'esp_bundle': str(args.esp_bundle) if args.esp_bundle else None,
+            'prev_efi_rotated': prev_rotated,
+            'steps': [f'{s}:{st}' for s, st in steps],
+            'unixnu_toml': str(boot_info['unixnu_toml']),
+            'state_finished': boot_info['state']['finished'],
+        }
+
+    if args.out:
+        out = args.out.resolve()
+        out.mkdir(parents=True, exist_ok=True)
+        summary = _run_in(out)
+    else:
+        with tempfile.TemporaryDirectory(prefix='iceland-dry-run-') as tmp:
+            summary = _run_in(Path(tmp))
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='cmd', required=True)
@@ -329,6 +436,18 @@ def main() -> int:
     pg.add_argument('--sgdisk', type=Path, required=True)
     pg.add_argument('--out-toml', type=Path)
     pg.set_defaults(func=cmd_generate_protected)
+
+    pe = sub.add_parser('stage-esp', help='Verify and atomically deploy an ESP bundle into a target ESP directory')
+    pe.add_argument('--bundle', type=Path, required=True)
+    pe.add_argument('--target-esp', type=Path, required=True)
+    pe.add_argument('--systems', help='Comma-separated OS list for EFI/UniXNU/unixnu.toml override')
+    pe.set_defaults(func=cmd_stage_esp)
+
+    pr = sub.add_parser('dry-run-install', help='Run full 5-step TabletTransaction offline with mocked disk IO')
+    pr.add_argument('--layout', choices=tuple(iceland_layout.LAYOUT_SYSTEMS), default='android-macos')
+    pr.add_argument('--esp-bundle', type=Path)
+    pr.add_argument('--out', type=Path)
+    pr.set_defaults(func=cmd_dry_run_install)
 
     args = p.parse_args()
     return args.func(args)

@@ -23,6 +23,7 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / 'boot/menu'))
 import config as menu_config  # noqa: E402
+import esp_bundle  # noqa: E402
 import layout as iceland_layout  # noqa: E402
 import shngroot_assemble  # noqa: E402
 
@@ -74,6 +75,7 @@ class TabletTransaction:
         step_cb: Callable[[str, str], None] | None = None,
         allow_unverified_prefix: bool = False,
         env_source_dir: Path | None = None,
+        esp_bundle_dir: Path | None = None,
         log_lines: list[str] | None = None,
     ):
         self.selected_layout = selected_layout
@@ -88,6 +90,7 @@ class TabletTransaction:
         self.step_cb = step_cb or (lambda *_: None)
         self.allow_unverified_prefix = allow_unverified_prefix
         self.env_source_dir = Path(env_source_dir) if env_source_dir else None
+        self.esp_bundle_dir = Path(esp_bundle_dir) if esp_bundle_dir else None
         self.logs = log_lines if log_lines is not None else []
         self.table = None
         self.planned = None
@@ -179,6 +182,14 @@ class TabletTransaction:
 
     def stage_boot(self, *, backup_dir: Path | None = None) -> dict:
         self.step_cb('boot', 'active')
+        esp_deployed = None
+        if self.esp_bundle_dir:
+            esp_deployed = esp_bundle.deploy_esp_bundle(self.esp_bundle_dir, self.esp_mount)
+            self._log(
+                f'deployed ESP bundle: count={esp_deployed["deployed_count"]}, '
+                f'rotated_prev={esp_deployed["rotated_prev"]}'
+            )
+
         systems = iceland_layout.LAYOUT_SYSTEMS[self.selected_layout]
         toml_text = menu_config.generate_unixnu_toml(systems)
         toml_text = menu_config.set_installer(toml_text, CURRENT_REL)
@@ -216,6 +227,8 @@ class TabletTransaction:
             'finished': True,
             'env_files': copied_env,
         }
+        if esp_deployed is not None:
+            state['esp_deployed'] = esp_deployed
         state_path.write_text(json.dumps(state, indent=2) + '\n', encoding='utf-8')
 
         log_path = self.esp_mount / LOG_REL
