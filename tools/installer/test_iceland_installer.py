@@ -18,6 +18,7 @@ import apple_aea  # noqa: E402
 import shngroot_assemble  # noqa: E402
 import setup_server  # noqa: E402
 import build_installer_img  # noqa: E402
+import stage_local_firmware  # noqa: E402
 
 SYNTHETIC_SGDISK = """Disk /dev/sda: 124444672 sectors, 474.7 GiB
 Sector size (logical/physical): 4096/4096 bytes
@@ -173,6 +174,44 @@ class TestBootV2RoundTrip(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<I', img, 40)[0], 2)
         gk, gr, gd, gc = mod.segments(img)
         self.assertEqual((gk, gr, gd, gc), (kernel_gz, ramdisk, dtb, cmdline))
+
+
+class TestFirmwareStager(unittest.TestCase):
+    def test_stage_local_firmware_mapping_and_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            src = t / 'extracted'
+            (src / 'vendor/firmware').mkdir(parents=True)
+            (src / 'modem/image').mkdir(parents=True)
+            (src / 'vendor/firmware/FW_NT36536_HUAXING.img').write_bytes(b'TOUCH')
+            (src / 'modem/image/amss20.bin').write_bytes(b'AMSS')
+            (src / 'modem/image/m3.bin').write_bytes(b'M3')
+            (src / 'modem/image/bdwlan.elf').write_bytes(b'BDW')
+
+            fw_out = t / 'fw'
+            rep = stage_local_firmware.stage([src], target_fw=fw_out)
+            self.assertTrue(rep['touch_ready'])
+            self.assertTrue(rep['wifi_ready'])
+            self.assertEqual((fw_out / 'novatek/FW_NT36536_HUAXING.img').read_bytes(), b'TOUCH')
+            self.assertEqual((fw_out / 'ath12k/WCN7860/hw2.0/amss.bin').read_bytes(), b'AMSS')
+            self.assertEqual((fw_out / 'ath12k/WCN7860/hw2.0/board.bin').read_bytes(), b'BDW')
+            self.assertEqual(len(rep['missing_required']), 0)
+
+            esp_out = t / 'esp'
+            rep_esp = stage_local_firmware.stage([src], target_esp=esp_out)
+            self.assertTrue((esp_out / 'EFI/UniXNU/Firmware/FW_NT36536_HUAXING.img').is_file())
+            self.assertTrue((esp_out / 'EFI/UniXNU/Firmware/wcn7860/amss.bin').is_file())
+            self.assertTrue(rep_esp['wifi_ready'])
+
+    def test_stage_partial_reports_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            src = t / 'empty'
+            src.mkdir()
+            rep = stage_local_firmware.stage([src], target_fw=t / 'fw')
+            self.assertFalse(rep['touch_ready'])
+            self.assertFalse(rep['wifi_ready'])
+            self.assertGreaterEqual(len(rep['missing_required']), 4)
 
 
 if __name__ == '__main__':

@@ -215,7 +215,7 @@ def run_smoke(root: Path, qemu: str) -> None:
             raise ValueError(f'probe {name} failed (rc={code}): {out[-600:]}')
 
     # Shell syntax check on init/scripts
-    for sh in ('init', 'bin/installer-server', 'bin/installer-device', 'bin/installer-mark', 'etc/udhcpc.script'):
+    for sh in ('init', 'bin/installer-server', 'bin/installer-device', 'bin/installer-mark', 'bin/iceland-fw-stage', 'etc/udhcpc.script'):
         code, out = run_cmd('bin/busybox', 'sh', '-n', f'/{sh}')
         if code:
             raise ValueError(f'sh -n /{sh} failed: {out}')
@@ -264,7 +264,16 @@ def copy_python(sysroot: Path, root: Path) -> None:
     (root / 'usr/lib/ssl/certs').symlink_to('/etc/ssl/certs')
 
 
-def build(kernel_path: Path, dtb_path: Path, ui_dir: Path, inputs_dir: Path, out_dir: Path, session_seconds: int) -> None:
+def build(
+    kernel_path: Path,
+    dtb_path: Path,
+    ui_dir: Path,
+    inputs_dir: Path,
+    out_dir: Path,
+    session_seconds: int,
+    modules_dir: Path | None = None,
+    firmware_dir: Path | None = None,
+) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text(encoding='utf-8'))
     for pin in lock['deb']:
@@ -277,11 +286,23 @@ def build(kernel_path: Path, dtb_path: Path, ui_dir: Path, inputs_dir: Path, out
         for pin in lock['deb']:
             extract_deb(inputs_dir / pin['filename'], sysroot)
 
-        for d in ('bin', 'lib/aarch64-linux-gnu', 'proc', 'sys', 'dev', 'run', 'tmp', 'etc',
+        for d in ('bin', 'lib/aarch64-linux-gnu', 'lib/modules', 'lib/firmware', 'proc', 'sys', 'dev', 'run', 'tmp', 'etc',
                   'usr/share/doc', 'opt/iceland/src', 'opt/iceland/ui'):
             (root / d).mkdir(parents=True, exist_ok=True)
         (root / 'usr/lib').mkdir(parents=True, exist_ok=True)
         (root / 'usr/lib/aarch64-linux-gnu').symlink_to('../../lib/aarch64-linux-gnu')
+        (root / 'usr/lib/firmware').symlink_to('/lib/firmware')
+
+        bundled_modules = []
+        if modules_dir is not None and modules_dir.is_dir():
+            for ko in sorted(modules_dir.glob('*.ko')):
+                shutil.copy2(ko, root / 'lib/modules' / ko.name)
+                bundled_modules.append({'name': ko.name, 'bytes': ko.stat().st_size, 'sha256': sha256_file(ko)})
+
+        fw_embedded = False
+        if firmware_dir is not None and firmware_dir.is_dir():
+            shutil.copytree(firmware_dir, root / 'lib/firmware', dirs_exist_ok=True)
+            fw_embedded = any(p.is_file() for p in (root / 'lib/firmware').rglob('*'))
 
         shutil.copy2(sysroot / 'usr/bin/busybox', root / 'bin/busybox')
         for name in APPLETS:
@@ -332,6 +353,7 @@ def build(kernel_path: Path, dtb_path: Path, ui_dir: Path, inputs_dir: Path, out
             ('server', 'bin/installer-server'),
             ('device', 'bin/installer-device'),
             ('iceland-net', 'bin/iceland-net'),
+            ('iceland-fw-stage', 'bin/iceland-fw-stage'),
             ('iceland-self-image', 'bin/iceland-self-image'),
             ('installer-mark', 'bin/installer-mark'),
             ('udhcpc.script', 'etc/udhcpc.script'),
@@ -429,6 +451,8 @@ def build(kernel_path: Path, dtb_path: Path, ui_dir: Path, inputs_dir: Path, out
         'cmdline': cmdline.decode('ascii'),
         'sdam_write_enabled': False,
         'protected_prefix_verified': False,
+        'proprietary_firmware_embedded': fw_embedded,
+        'modules': bundled_modules,
         'hardware_tested': False,
     }
     (out_dir / 'build.json').write_text(json.dumps(manifest, indent=2) + '\n')
@@ -443,9 +467,13 @@ def main():
     p.add_argument('--inputs', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--session-seconds', type=int, default=900)
+    p.add_argument('--modules-dir', type=Path, help='Optional directory of stripped *.ko modules')
+    p.add_argument('--firmware-dir', type=Path, help='PRIVATE LOCAL ONLY: optional firmware root to embed')
     args = p.parse_args()
     build(args.kernel.resolve(), args.dtb.resolve(), args.ui_dir.resolve(),
-          args.inputs.resolve(), args.output.resolve(), args.session_seconds)
+          args.inputs.resolve(), args.output.resolve(), args.session_seconds,
+          modules_dir=args.modules_dir.resolve() if args.modules_dir else None,
+          firmware_dir=args.firmware_dir.resolve() if args.firmware_dir else None)
 
 
 if __name__ == '__main__':

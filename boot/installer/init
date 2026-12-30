@@ -77,6 +77,10 @@ for n in '' $(seq 128); do ln -s "$disk$n" "$DISK$n"; done
 # Only an explicit write transaction (host apply, or the on-screen installer after the user confirms) lifts the
 # disk's read-only bit.
 blockdev --setro "$DISK"
+# Stage locally provided read-only firmware (NT36536 touch / WCN7860 Wi-Fi 7) and load modules when present.
+if [ -x /bin/iceland-fw-stage ]; then
+    /bin/iceland-fw-stage >/run/iceland/fw-stage.log 2>&1 || :
+fi
 # The on-screen installer: it starts the interface and drives Wi-Fi, download and the disk.
 if [ -f /opt/iceland/src/tools/installer/iceland-setup ]; then
     python3 /opt/iceland/src/tools/installer/iceland-setup </dev/null >/run/iceland/setup.log 2>&1 &

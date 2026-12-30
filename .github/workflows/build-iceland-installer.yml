@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-name: Build iceland Phase 2A installer
+name: Build iceland Phase 2B installer
 
 on:
   workflow_dispatch:
@@ -21,8 +21,9 @@ jobs:
             clang lld ninja-build binutils-aarch64-linux-gnu qemu-user-static \
             python3-cryptography liblzfse1 dpkg
 
-      - name: Run Python unit tests
+      - name: Run Python unit tests and shell syntax checks
         run: |
+          sh -n boot/installer/init boot/installer/iceland-fw-stage boot/installer/device boot/installer/server
           python3 -m unittest discover -s boot/menu -p 'test_*.py' -v
           python3 -m unittest tools/installer/test_iceland_installer.py -v
 
@@ -67,6 +68,8 @@ jobs:
   kernel-and-installer-img:
     needs: ui-and-tests
     runs-on: ubuntu-24.04
+    env:
+      LINUX_SM8750_COMMIT: e87020348141086978e542fcd9661fbf4359e82a
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -91,32 +94,64 @@ jobs:
           path: build/deb-inputs
           key: iceland-installer-debs-${{ hashFiles('pins/installer.lock.toml') }}
 
-      - name: Clone Linux v7.4 (shallow)
+      - name: Fetch pinned linux-sm8750 (shallow)
         run: |
-          git clone --depth 1 --branch v7.4 https://github.com/torvalds/linux.git linux
+          git init linux
+          git -C linux remote add origin https://github.com/yzddmr6/linux-sm8750.git
+          git -C linux fetch --depth 1 origin "${LINUX_SM8750_COMMIT}"
+          git -C linux checkout --detach FETCH_HEAD
 
-      - name: Add OPD2513 installer DTS
+      - name: Add OPD2513 Phase 2B installer DTS
         run: |
           cp boards/iceland/iceland-installer.dts linux/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
           echo 'dtb-$(CONFIG_ARCH_QCOM) += kaanapali-oneplus-iceland.dtb' >> linux/arch/arm64/boot/dts/qcom/Makefile
 
-      - name: Configure and build Linux v7.4 Image and DTB
+      - name: Configure and verify resolved SM8850P Kconfig symbols
         run: |
           make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
           ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             linux/scripts/kconfig/merge_config.sh -m -O linux linux/.config boards/iceland/installer_defconfig.fragment
           make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          make -C linux -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-            Image qcom/kaanapali-oneplus-iceland.dtb
-          ls -lh linux/arch/arm64/boot/Image linux/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dtb
+          for sym in \
+            CONFIG_CLK_KAANAPALI_GCC=y \
+            CONFIG_PINCTRL_KAANAPALI=y \
+            CONFIG_INTERCONNECT_QCOM_KAANAPALI=y \
+            CONFIG_SCSI_UFS_QCOM=y \
+            CONFIG_QCOM_GPI_DMA=y \
+            CONFIG_TOUCHSCREEN_NT36536_SPI=m \
+            CONFIG_ATH12K=m \
+            CONFIG_POWER_SEQUENCING_QCOM_WCN=y \
+            CONFIG_GUNYAH_WATCHDOG=y; do
+            grep -qx "$sym" linux/.config || { echo "MISSING REQUIRED CONFIG: $sym"; grep "^${sym%%=*}" linux/.config || true; exit 1; }
+          done
+          echo "All required SM8850P Kconfig symbols verified."
 
-      - name: Pack iceland-installer.img and run qemu smoke checks
+      - name: Build slim Linux 7.4 Image, DTB, and loadable modules
+        run: |
+          make -C linux -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            Image qcom/kaanapali-oneplus-iceland.dtb modules
+          mkdir -p build/kmods
+          cp linux/drivers/input/touchscreen/nt36536/nt36536_ts.ko build/kmods/
+          cp linux/drivers/net/wireless/ath/ath12k/ath12k.ko build/kmods/
+          cp linux/drivers/net/wireless/ath/ath12k/wifi7/ath12k_wifi7.ko build/kmods/
+          if [ -f linux/drivers/net/wireless/ath/ath.ko ]; then
+            cp linux/drivers/net/wireless/ath/ath.ko build/kmods/
+          fi
+          aarch64-linux-gnu-strip --strip-debug build/kmods/*.ko
+          for ko in build/kmods/*.ko; do
+            echo "=== $ko ==="
+            aarch64-linux-gnu-readelf -h "$ko" | grep -E 'Class:|Machine:|Type:'
+          done
+          ls -lh linux/arch/arm64/boot/Image linux/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dtb build/kmods/
+
+      - name: Pack iceland-installer.img (with .ko modules, NO proprietary firmware)
         run: |
           chmod +x build/ui-arm64/iceland-installer-ui
           python3 tools/installer/build_installer_img.py \
             --kernel linux/arch/arm64/boot/Image \
             --dtb linux/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dtb \
             --ui-dir build/ui-arm64 \
+            --modules-dir build/kmods \
             --inputs build/deb-inputs \
             --output build/installer-out
           sha256sum build/installer-out/iceland-installer.img

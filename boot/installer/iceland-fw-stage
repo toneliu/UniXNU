@@ -1,0 +1,100 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Runtime read-only firmware stager for OnePlus Pad 3 Pro (OPD2513 / iceland).
+# Stages proprietary touch (NT36536) and Wi-Fi 7 (WCN7860) firmware into /lib/firmware
+# strictly from local read-only sources (never bundled in public CI images):
+#   1. Pre-existing /lib/firmware (private local --firmware-dir builds)
+#   2. macos_esp FAT32 partition: /EFI/UniXNU/Firmware/
+#   3. Stock Android read-only partitions: modem_a/modem_b (image/*)
+# Loads nt36536_ts.ko and ath12k*.ko ONLY when matching firmware is present.
+
+FW_ROOT=/lib/firmware
+NVT_DST="$FW_ROOT/novatek"
+WCN_DST="$FW_ROOT/ath12k/WCN7860/hw2.0"
+MOD_DIR=/lib/modules
+STATUS=/run/iceland/fw-status.json
+
+mkdir -p "$NVT_DST" "$WCN_DST" /run/iceland
+
+copy_if_missing() {
+    src="$1"
+    dst="$2"
+    if [ ! -f "$dst" ] && [ -f "$src" ]; then
+        cp "$src" "$dst" 2>/dev/null || :
+    fi
+}
+
+stage_from_dir() {
+    base="$1"
+    [ -d "$base" ] || return 0
+    # Touch firmware
+    copy_if_missing "$base/FW_NT36536_HUAXING.img" "$NVT_DST/FW_NT36536_HUAXING.img"
+    copy_if_missing "$base/novatek/FW_NT36536_HUAXING.img" "$NVT_DST/FW_NT36536_HUAXING.img"
+    # WCN7860 Wi-Fi 7 firmware (supports both stock names and ath12k names)
+    for sub in "$base" "$base/wcn7860" "$base/ath12k/WCN7860/hw2.0" "$base/image"; do
+        [ -d "$sub" ] || continue
+        copy_if_missing "$sub/amss.bin" "$WCN_DST/amss.bin"
+        copy_if_missing "$sub/amss20.bin" "$WCN_DST/amss.bin"
+        copy_if_missing "$sub/m3.bin" "$WCN_DST/m3.bin"
+        copy_if_missing "$sub/aux_ucode.bin" "$WCN_DST/aux_ucode.bin"
+        copy_if_missing "$sub/board-2.bin" "$WCN_DST/board-2.bin"
+        copy_if_missing "$sub/board.bin" "$WCN_DST/board.bin"
+        copy_if_missing "$sub/bdwlan.elf" "$WCN_DST/board.bin"
+        copy_if_missing "$sub/regdb.bin" "$WCN_DST/regdb.bin"
+        copy_if_missing "$sub/qdss.cfg" "$WCN_DST/qdss.cfg"
+        copy_if_missing "$sub/qdss_trace_config.cfg" "$WCN_DST/qdss.cfg"
+    done
+}
+
+# Source 1: macos_esp (read-only mount)
+if [ -e /dev/disk/by-partlabel/macos_esp ]; then
+    mkdir -p /run/fw-esp
+    if mount -t vfat -o ro /dev/disk/by-partlabel/macos_esp /run/fw-esp 2>/dev/null; then
+        stage_from_dir /run/fw-esp/EFI/UniXNU/Firmware
+        umount /run/fw-esp 2>/dev/null || :
+    fi
+fi
+
+# Source 2: stock modem_a / modem_b (read-only mount, for WCN7860 blobs)
+for part in modem_a modem_b; do
+    if [ ! -f "$WCN_DST/amss.bin" ] && [ -e "/dev/disk/by-partlabel/$part" ]; then
+        mkdir -p /run/fw-modem
+        if mount -o ro "/dev/disk/by-partlabel/$part" /run/fw-modem 2>/dev/null; then
+            stage_from_dir /run/fw-modem
+            umount /run/fw-modem 2>/dev/null || :
+        fi
+    fi
+done
+
+touch_fw=false
+wifi_fw=false
+loaded=""
+
+if [ -f "$NVT_DST/FW_NT36536_HUAXING.img" ]; then
+    touch_fw=true
+    if [ -f "$MOD_DIR/nt36536_ts.ko" ]; then
+        if insmod "$MOD_DIR/nt36536_ts.ko" 2>/dev/null; then
+            loaded="${loaded}nt36536_ts "
+        fi
+    fi
+fi
+
+if [ -f "$WCN_DST/amss.bin" ] && [ -f "$WCN_DST/m3.bin" ]; then
+    wifi_fw=true
+    for mod in ath.ko ath12k.ko ath12k_wifi7.ko; do
+        if [ -f "$MOD_DIR/$mod" ]; then
+            if insmod "$MOD_DIR/$mod" 2>/dev/null; then
+                loaded="${loaded}${mod%.ko} "
+            fi
+        fi
+    done
+fi
+
+loaded_json=""
+for m in $loaded; do
+    [ -z "$loaded_json" ] || loaded_json="$loaded_json, "
+    loaded_json="$loaded_json\"$m\""
+done
+
+printf '{\n  "touch_fw_present": %s,\n  "wifi_fw_present": %s,\n  "modules_loaded": [%s]\n}\n' \
+    "$touch_fw" "$wifi_fw" "$loaded_json" >"$STATUS"
