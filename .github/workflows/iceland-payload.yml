@@ -125,17 +125,20 @@ jobs:
           req = urllib.request.Request(info['url'], headers={'Authorization': 'Bearer ' + tok})
           data = urllib.request.urlopen(req, timeout=60).read()
           assert hashlib.sha256(data).hexdigest() == info['sha256']
-          with tempfile.NamedTemporaryFile(suffix='.tar.gz', delete=False) as tf:
-              tf.write(data); name = tf.name
-          dest = pathlib.Path('/usr/local/Cellar')
-          subprocess.run(['sudo', 'mkdir', '-p', str(dest)], check=True)
-          subprocess.run(['sudo', 'tar', '-xzf', name, '-C', str(dest)], check=True)
-          bp = dest / 'lld@20/20.1.8/bin/ld.lld'
-          b = bp.read_bytes(); ph = b'@@HOMEBREW_PREFIX@@'
-          assert ph in b
-          bp.write_bytes(b.replace(ph, b'/usr/local' + b'\0' * (len(ph) - len('/usr/local'))))
-          subprocess.run(['sudo', 'chmod', '755', str(bp)], check=True)
-          subprocess.run(['sudo', 'ln', '-sfn', str(bp), '/usr/local/bin/ld.lld'], check=True)
+          with tempfile.TemporaryDirectory() as td:
+              archive = pathlib.Path(td) / 'lld.tar.gz'; archive.write_bytes(data)
+              subprocess.run(['tar', '-xzf', str(archive), '-C', td], check=True)
+              bp = pathlib.Path(td) / 'lld@20/20.1.8/bin/ld.lld'
+              b = bp.read_bytes(); ph = b'@@HOMEBREW_PREFIX@@'
+              assert ph in b
+              bp.write_bytes(b.replace(ph, b'/usr/local' + b'\0' * (len(ph) - len('/usr/local'))))
+              bp.chmod(0o755)
+              subprocess.run(['codesign', '--force', '--sign', '-', str(bp)], check=True)
+              dest = pathlib.Path('/usr/local/Cellar')
+              subprocess.run(['sudo', 'mkdir', '-p', str(dest / 'lld@20')], check=True)
+              subprocess.run(['sudo', 'rm', '-rf', str(dest / 'lld@20/20.1.8')], check=True)
+              subprocess.run(['sudo', 'cp', '-R', str(bp.parent.parent), str(dest / 'lld@20/')], check=True)
+          subprocess.run(['sudo', 'ln', '-sfn', '/usr/local/Cellar/lld@20/20.1.8/bin/ld.lld', '/usr/local/bin/ld.lld'], check=True)
           PY
           ld.lld --version
           ln -sfn /usr/local/opt/llvm@20 /usr/local/opt/llvm 2>/dev/null || sudo ln -sfn /usr/local/opt/llvm@20 /usr/local/opt/llvm
