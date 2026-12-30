@@ -126,14 +126,10 @@ jobs:
           done
           echo "All required SM8850P Kconfig symbols verified."
 
-      - name: Build slim Linux 7.4 Image, DTB, and targeted loadable modules
+      - name: Build slim Linux 7.4 Image, DTB, and loadable modules
         run: |
           make -C linux -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-            Image qcom/kaanapali-oneplus-iceland.dtb
-          make -C linux -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-            M=drivers/input/touchscreen/nt36536 modules
-          make -C linux -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-            M=drivers/net/wireless/ath modules
+            Image qcom/kaanapali-oneplus-iceland.dtb modules
           mkdir -p build/kmods
           cp linux/drivers/input/touchscreen/nt36536/nt36536_ts.ko build/kmods/
           cp linux/drivers/net/wireless/ath/ath12k/ath12k.ko build/kmods/
