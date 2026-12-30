@@ -116,33 +116,52 @@ jobs:
 
       - name: Install host tools
         run: |
-          # Install prebuilt lld@20 sonoma bottle directly (Homebrew tries to compile LLD from source on x86_64 tahoe).
+          # Install prebuilt lld@20 sonoma bottle directly (Homebrew compiles LLD from source on x86_64 tahoe).
           python3 - <<'PY'
-          import hashlib, json, pathlib, subprocess, tarfile, tempfile, urllib.request
+          import hashlib, json, pathlib, subprocess, tempfile, urllib.request
           meta = json.load(urllib.request.urlopen('https://formulae.brew.sh/api/formula/lld@20.json', timeout=30))
           info = meta['bottle']['stable']['files']['sonoma']
           tok = json.load(urllib.request.urlopen('https://ghcr.io/token?scope=repository:homebrew/core/lld:pull', timeout=30))['token']
           req = urllib.request.Request(info['url'], headers={'Authorization': 'Bearer ' + tok})
           data = urllib.request.urlopen(req, timeout=60).read()
           assert hashlib.sha256(data).hexdigest() == info['sha256']
+
+          def relocate(raw):
+              ph = b'@@HOMEBREW_PREFIX@@'; out = bytearray(raw); off = 0
+              while True:
+                  i = raw.find(ph, off)
+                  if i < 0:
+                      break
+                  assert i == 0 or raw[i - 1] == 0
+                  end = raw.index(b'\x00', i)
+                  orig = raw[i:end]
+                  rep = b'/usr/local' + orig[len(ph):]
+                  assert len(rep) < len(orig)
+                  out[i:end + 1] = rep + b'\x00' * (len(orig) + 1 - len(rep))
+                  off = end + 1
+              return bytes(out)
+
           with tempfile.TemporaryDirectory() as td:
               archive = pathlib.Path(td) / 'lld.tar.gz'; archive.write_bytes(data)
               subprocess.run(['tar', '-xzf', str(archive), '-C', td], check=True)
-              bp = pathlib.Path(td) / 'lld@20/20.1.8/bin/ld.lld'
-              b = bp.read_bytes(); ph = b'@@HOMEBREW_PREFIX@@'
-              assert ph in b
-              patched = bp.with_name('ld.lld.new')
-              patched.write_bytes(b.replace(ph, b'/usr/local' + b'\0' * (len(ph) - len('/usr/local'))))
-              patched.chmod(0o755)
-              patched.replace(bp)
-              subprocess.run(['codesign', '--force', '--sign', '-', str(bp)], check=True)
+              root = pathlib.Path(td) / 'lld@20/20.1.8'
+              targets = [root / 'bin/ld.lld'] + sorted((root / 'lib').glob('*.dylib'))
+              for f in targets:
+                  newf = f.with_name(f.name + '.new')
+                  newf.write_bytes(relocate(f.read_bytes()))
+                  newf.chmod(0o755)
+                  newf.replace(f)
+                  subprocess.run(['codesign', '--force', '--sign', '-', str(f)], check=True)
               dest = pathlib.Path('/usr/local/Cellar')
               subprocess.run(['sudo', 'mkdir', '-p', str(dest / 'lld@20')], check=True)
               subprocess.run(['sudo', 'rm', '-rf', str(dest / 'lld@20/20.1.8')], check=True)
-              subprocess.run(['sudo', 'cp', '-R', str(bp.parent.parent), str(dest / 'lld@20/')], check=True)
-          subprocess.run(['sudo', 'ln', '-sfn', '/usr/local/Cellar/lld@20/20.1.8/bin/ld.lld', '/usr/local/bin/ld.lld'], check=True)
+              subprocess.run(['sudo', 'cp', '-R', str(root), str(dest / 'lld@20/20.1.8')], check=True)
+          subprocess.run(['sudo', 'ln', '-sfn', '/usr/local/Cellar/lld@20/20.1.8', '/usr/local/opt/lld@20'], check=True)
+          subprocess.run(['sudo', 'ln', '-sfn', '/usr/local/opt/lld@20/bin/ld.lld', '/usr/local/bin/ld.lld'], check=True)
           PY
+          otool -L /usr/local/opt/lld@20/bin/ld.lld
           ld.lld --version
+          ls -la /usr/local/opt/zstd/lib/libzstd.1.dylib
           ln -sfn /usr/local/opt/llvm@20 /usr/local/opt/llvm 2>/dev/null || sudo ln -sfn /usr/local/opt/llvm@20 /usr/local/opt/llvm
           brew install mtools dtc
           if ! command -v unifdef >/dev/null; then
