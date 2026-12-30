@@ -9,6 +9,8 @@
 //   - Android and Fastboot actions return EFI_UNSUPPORTED until PMK8850 SDAM2 & reboot-reason
 //     offsets are verified from live OPD2513 DTB.
 #include "Internal.h"
+#include <Protocol/BlockIo.h>
+#include <Protocol/PartitionInfo.h>
 #include "BootHandoff.h"
 #include "ErhaiGuardStore.h"
 
@@ -154,7 +156,7 @@ ErhaiBeforeStartEntry (
     (VOID)boot_guard_note_linux (&mGuardIo);
     mCountedAttempt = TRUE;
   } else if (AsciiStrCmp (EntryId, "macos") == 0) {
-    (VOID)boot_guard_note_macos (&mGuardIo);
+    (VOID)boot_record_entry_failure (&mGuardIo, EntryId, 0);
     mCountedAttempt = TRUE;
   }
   boot_guard_read (&mGuardIo, &mGuard);
