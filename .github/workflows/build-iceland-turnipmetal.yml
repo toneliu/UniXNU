@@ -1,0 +1,101 @@
+name: build-iceland-turnipmetal
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Optional note / label for the build
+        required: false
+        default: "a840-0x44050a31"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-iceland-turnipmetal-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-turnipmetal-a840:
+    name: Build TurnipMetal v1.1.0 + 0001-wuji.patch (Adreno 840)
+    # Apple Silicon macOS 26 runner (ships Xcode 26 SDK with arm64e target support).
+    runs-on: macos-26
+    timeout-minutes: 55
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools (meson, ninja, cmake, ccache, bison, flex, llvm@21)
+        run: |
+          set -euo pipefail
+          brew update --quiet || true
+          brew install meson ninja cmake ccache bison flex llvm@21
+          python3 -m pip install --break-system-packages --quiet mako pyyaml packaging || \
+            python3 -m pip install --quiet mako pyyaml packaging
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix llvm@21)/bin" >> "$GITHUB_PATH"
+
+      - name: Cache TurnipMetal downloads and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/tm-cache
+            ${{ runner.temp }}/ccache
+          key: iceland-turnipmetal-v1-${{ hashFiles('tools/turnipmetal-iceland/sources.lock.json') }}
+          restore-keys: |
+            iceland-turnipmetal-v1-
+
+      - name: Run pack-gpu-addon unit tests
+        run: python3 tools/turnipmetal-iceland/test_pack_addon.py
+
+      - name: Report macOS toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          xcrun clang --version | head -n 1
+          meson --version
+          ninja --version
+          cmake --version | head -n 1
+          which llvm-tblgen && llvm-tblgen --version | head -n 1 || true
+          df -h "$RUNNER_TEMP"
+
+      - name: Build TurnipMetal.bundle + NativeAdrenoMetal.bundle + libAdrenoCompiler.dylib
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 4G
+        run: |
+          set -euo pipefail
+          python3 tools/turnipmetal-iceland/build-macos-native.py \
+            --work "$RUNNER_TEMP/tm-work" \
+            --cache "$RUNNER_TEMP/tm-cache" \
+            --out "$RUNNER_TEMP/tm-out" \
+            --jobs "$(sysctl -n hw.ncpu)"
+
+      - name: Pack NGPUADD2 addon and bundle tarball
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tm-dist"
+          python3 tools/turnipmetal-iceland/pack-gpu-addon.py \
+            --gpu-bundles "$RUNNER_TEMP/tm-out/GPUBundles" \
+            --out "$RUNNER_TEMP/tm-dist/turnipmetal-a840.gpuaddon" \
+            --manifest "$RUNNER_TEMP/tm-dist/turnipmetal-a840-addon-manifest.json"
+          cp "$RUNNER_TEMP/tm-out/turnipmetal-a840.json" "$RUNNER_TEMP/tm-dist/turnipmetal-a840.json"
+          tar -czf "$RUNNER_TEMP/tm-dist/turnipmetal-a840-bundles.tar.gz" -C "$RUNNER_TEMP/tm-out" GPUBundles
+          (cd "$RUNNER_TEMP/tm-dist" && shasum -a 256 turnipmetal-a840.gpuaddon turnipmetal-a840-bundles.tar.gz turnipmetal-a840.json turnipmetal-a840-addon-manifest.json > SHA256SUMS.txt)
+          ls -lh "$RUNNER_TEMP/tm-dist"
+          cat "$RUNNER_TEMP/tm-dist/SHA256SUMS.txt"
+
+      - name: Upload iceland-turnipmetal-a840 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iceland-turnipmetal-a840
+          path: |
+            ${{ runner.temp }}/tm-dist/turnipmetal-a840.gpuaddon
+            ${{ runner.temp }}/tm-dist/turnipmetal-a840-bundles.tar.gz
+            ${{ runner.temp }}/tm-dist/turnipmetal-a840.json
+            ${{ runner.temp }}/tm-dist/turnipmetal-a840-addon-manifest.json
+            ${{ runner.temp }}/tm-dist/SHA256SUMS.txt
+          if-no-files-found: error

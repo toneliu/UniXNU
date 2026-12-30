@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "target": {
+    "device": "iceland",
+    "model": "OPD2513",
+    "soc": "SM8850P",
+    "gpu": "Adreno 840 (gen8_2_1, 3 slices)",
+    "chip_id": "0x44050a31",
+    "uche_trap_base": "0x1fffffffff000",
+    "user_client_open_type": "0x4147",
+    "abi_version": 2,
+    "hardware_tested": false
+  },
+  "turnipmetal": {
+    "repository": "https://github.com/yzddmr6/TurnipMetal.git",
+    "commit": "39d81f48e0e8fc7e17021750aa2b6c7fb643c679",
+    "tag": "v1.1.0",
+    "license": "BSD-2-Clause-Patent"
+  },
+  "wuji_patch": {
+    "repository": "https://github.com/yishisanren/wuji-macos.git",
+    "commit": "a9b76d0b91fa1ac2cb26d89ca566cf27ad0c4e06",
+    "path": "framework/patches/TurnipMetal/0001-wuji.patch",
+    "raw_url": "https://raw.githubusercontent.com/yishisanren/wuji-macos/a9b76d0b91fa1ac2cb26d89ca566cf27ad0c4e06/framework/patches/TurnipMetal/0001-wuji.patch",
+    "sha256": "d11baf0da3fc211054a93b827704b38f9678d883f2deaf3f6aab54161c0fab36",
+    "defines": ["WUJI_4147=1"],
+    "alias_defines": ["WUJI_4147=1", "WUJI_268_DEFAULT=1", "TurnipMetalDevice=NativeAdrenoMetalDevice"]
+  },
+  "mesa": {
+    "url": "https://gitlab.freedesktop.org/mesa/mesa.git",
+    "commit": "410402205e4a54f6b596f30afbfa48903b2a574b"
+  },
+  "llvm": {
+    "version": "21.1.8",
+    "url_template": "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/{name}-21.1.8.src.tar.xz",
+    "sha256": {
+      "llvm": "d9022ddadb40a15015f6b27e6549a7144704ded8828ba036ffe4b8165707de21",
+      "cmake": "85735f20fd8c81ecb0a09abb0c267018475420e93b65050cc5b7634eab744de9",
+      "third-party": "7fe99424384aea529ffaeec9cc9dfb8b451fd1852c03fc109e426fe208a1f1a7"
+    }
+  }
+}
