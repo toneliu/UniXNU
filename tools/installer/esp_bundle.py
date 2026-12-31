@@ -18,6 +18,7 @@ import json
 from pathlib import Path, PurePosixPath
 import shutil
 import sys
+import tomllib
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -39,6 +40,7 @@ UNI_EFI_REL = PurePosixPath('EFI/UniXNU/UniXNU.efi')
 UNI_PREV_REL = PurePosixPath('EFI/UniXNU/UniXNU.prev.efi')
 UNIXNU_TOML_REL = PurePosixPath('EFI/UniXNU/unixnu.toml')
 DEPLOYED_REL = PurePosixPath('EFI/UniXNU/esp-deployed.json')
+PERF_GUARD_ARGS = 'platform-sleep=1 iceland-gpuhang-mode=2 iceland-gpurecover=2'
 
 
 def _sha256_file(path: Path) -> str:
@@ -76,6 +78,7 @@ def pack_esp_bundle(
     boot_lang: str = 'zh',
     uefi_fd_sha256: str | None = None,
     device_ref: str | None = None,
+    perf_guard_entry: bool = False,
 ) -> dict:
     uni_efi = Path(uni_efi)
     payload_dir = Path(payload_dir)
@@ -103,6 +106,17 @@ def pack_esp_bundle(
             shutil.copy2(src, out_dir / 'EFI/UniXNU/Payloads' / name)
 
     toml_text = menu_config.generate_unixnu_toml(systems)
+    if perf_guard_entry and 'macos' in systems:
+        extra = (
+            '\n[[entry]]\n'
+            'id = "macos-perf-guard"\n'
+            'title = "macOS (Performance + GPU Guard)"\n'
+            'type = "xnu"\n'
+            'path = "/EFI/DARWIN/BOOT.BIN"\n'
+            f'args = "{PERF_GUARD_ARGS}"\n'
+        )
+        toml_text = toml_text.rstrip() + '\n' + extra
+        tomllib.loads(toml_text)
     (out_dir / UNIXNU_TOML_REL).write_text(toml_text, encoding='utf-8')
 
     files = []
@@ -126,6 +140,8 @@ def pack_esp_bundle(
         'hardware_tested': False,
         'files': files,
     }
+    if perf_guard_entry and 'macos' in systems:
+        manifest['perf_guard_entry'] = True
     (out_dir / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     return manifest
 
@@ -215,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument('--boot-lang', default='zh')
     pp.add_argument('--uefi-fd-sha256')
     pp.add_argument('--device-ref')
+    pp.add_argument('--perf-guard-entry', action='store_true',
+                    help='Append secondary macOS (Performance + GPU Guard) menu entry')
 
     pv = sub.add_parser('verify', help='Verify an ESP bundle manifest and SHA-256 digests')
     pv.add_argument('bundle', type=Path)
@@ -235,6 +253,7 @@ def main(argv: list[str] | None = None) -> int:
             boot_lang=args.boot_lang,
             uefi_fd_sha256=args.uefi_fd_sha256,
             device_ref=args.device_ref,
+            perf_guard_entry=args.perf_guard_entry,
         )
         print(json.dumps(manifest, indent=2))
         return 0

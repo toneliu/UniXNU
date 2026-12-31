@@ -368,6 +368,22 @@ class TestIcelandHostAndTx(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 esp_bundle.verify_esp_bundle(b1)
 
+            # Opt-in --perf-guard-entry appends valid secondary TOML entry and keeps default manifest unchanged.
+            import tomllib as _tomllib
+            self.assertNotIn('perf_guard_entry', manifest)
+            b3 = t / 'bundle-guard'
+            m3 = esp_bundle.pack_esp_bundle(efi_v2, pdir, b3, systems=('macos', 'android'), perf_guard_entry=True)
+            self.assertTrue(m3['perf_guard_entry'])
+            parsed = _tomllib.loads((b3 / 'EFI/UniXNU/unixnu.toml').read_text(encoding='utf-8'))
+            ids = [e['id'] for e in parsed['entry']]
+            self.assertIn('macos', ids)
+            self.assertIn('macos-perf-guard', ids)
+            guard = next(e for e in parsed['entry'] if e['id'] == 'macos-perf-guard')
+            self.assertIn('iceland-gpuhang-mode=2', guard['args'])
+            self.assertIn('iceland-gpurecover=2', guard['args'])
+            self.assertIn('platform-sleep=1', guard['args'])
+            esp_bundle.verify_esp_bundle(b3)
+
     def test_tablet_tx_and_host_dry_run_with_esp_bundle(self):
         import io as _io
         import json as _json
