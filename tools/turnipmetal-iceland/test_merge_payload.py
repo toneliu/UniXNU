@@ -117,6 +117,52 @@ class TestMergeTurnipMetalPayload(unittest.TestCase):
             MOD._extract_fat_with_7z(fat_out, extracted)
             self.assertEqual(MOD._dir_sha256_map(extracted), MOD._dir_sha256_map(stage))
 
+    def test_repack_esp_perf_guard_entry_passthrough(self):
+        import json as _json
+        import tarfile as _tarfile
+        import tomllib as _tomllib
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_bundle = root / 'esp-bundle'
+            pdir = src_bundle / 'EFI/UniXNU/Payloads'
+            pdir.mkdir(parents=True)
+            (src_bundle / 'EFI/UniXNU/UniXNU.efi').write_bytes(b'EFI-TEST')
+            old_bin, _ = _synth_signed_macho(b'old-gpu')
+            base_addon = PACK.pack_entries([
+                ('GPUBundles/NativeAdrenoMetal.bundle/Contents/MacOS/NativeAdrenoMetal', 0o755, old_bin),
+                ('bin/unixnu-power-bridge', 0o755, b'keep'),
+            ])
+            (pdir / 'kernel.macho').write_bytes(b'KERNEL')
+            (pdir / 'kernel.macho.adt').write_bytes(b'ADT')
+            (pdir / 'kernel.macho.gpuaddon').write_bytes(base_addon)
+            mod0 = struct.pack('<I16sI', 2, b'\x11' * 16, 1) + b'\xaa' * 20 + bytes([2, 0, 0, 0])
+            (pdir / 'kernel.macho.trustcache').write_bytes(struct.pack('<II', 1, 8) + mod0)
+            (src_bundle / 'esp-manifest.json').write_text(_json.dumps({
+                'systems': ['macos', 'android'], 'boot_theme': 'picker', 'boot_lang': 'zh',
+            }))
+            base_tar = root / 'base.tar.gz'
+            with _tarfile.open(base_tar, 'w:gz') as tf:
+                tf.add(src_bundle, arcname='esp-bundle')
+
+            t_bins = [_synth_signed_macho(f't-{i}'.encode()) for i in range(4)]
+            tm_addon = root / 'tm.gpuaddon'
+            tm_addon.write_bytes(PACK.pack_entries([
+                ('GPUBundles/TurnipMetal.bundle/Contents/MacOS/TurnipMetal', 0o755, t_bins[0][0]),
+                ('GPUBundles/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib', 0o755, t_bins[1][0]),
+                ('GPUBundles/NativeAdrenoMetal.bundle/Contents/MacOS/NativeAdrenoMetal', 0o755, t_bins[2][0]),
+                ('GPUBundles/libvulkan_freedreno.dylib', 0o755, t_bins[3][0]),
+            ]))
+
+            out_dir = root / 'out'
+            rep = MOD.repack_esp(base_tar, tm_addon, out_dir, perf_guard_entry=True)
+            out_tar = out_dir / rep['output_tar']
+            with _tarfile.open(out_tar, 'r:gz') as tf:
+                toml_raw = tf.extractfile('esp-bundle/EFI/UniXNU/unixnu.toml').read().decode('utf-8')
+            parsed = _tomllib.loads(toml_raw)
+            ids = [e['id'] for e in parsed['entry']]
+            self.assertIn('macos', ids)
+            self.assertIn('macos-perf-guard', ids)
+
 
 if __name__ == '__main__':
     unittest.main()

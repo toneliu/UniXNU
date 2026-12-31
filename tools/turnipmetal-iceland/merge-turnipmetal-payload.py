@@ -495,7 +495,13 @@ def _dir_sha256_map(root: Path) -> dict[str, str]:
     }
 
 
-def repack_esp(base_esp_tar: Path, turnip_addon_path: Path, out_dir: Path, device_ref: str | None = None) -> dict:
+def repack_esp(
+    base_esp_tar: Path,
+    turnip_addon_path: Path,
+    out_dir: Path,
+    device_ref: str | None = None,
+    perf_guard_entry: bool = False,
+) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     turnip_blob = turnip_addon_path.read_bytes()
 
@@ -535,6 +541,8 @@ def repack_esp(base_esp_tar: Path, turnip_addon_path: Path, out_dir: Path, devic
         ref = device_ref or old_manifest.get('device_ref')
         if ref:
             pack_cmd += ['--device-ref', ref]
+        if perf_guard_entry:
+            pack_cmd += ['--perf-guard-entry']
         subprocess.run(pack_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         subprocess.run([sys.executable, str(REPO / 'tools/installer/esp_bundle.py'), 'verify', str(repacked_dir)],
                        check=True)
@@ -668,6 +676,8 @@ def main(argv: list[str] | None = None) -> int:
     pe.add_argument('--turnipmetal-addon', type=Path, required=True)
     pe.add_argument('--out-dir', type=Path, required=True)
     pe.add_argument('--device-ref', default=None)
+    pe.add_argument('--perf-guard-entry', action='store_true',
+                    help='Include secondary macOS (Performance + GPU Guard) menu entry')
 
     pb = sub.add_parser('repack-bootimg', help='Merge TurnipMetal addon into an ANDROID! v4 boot.img')
     pb.add_argument('--base-boot-img', type=Path, required=True)
@@ -677,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = p.parse_args(argv)
     if args.cmd == 'repack-esp':
-        rep = repack_esp(args.base_esp_tar, args.turnipmetal_addon, args.out_dir, args.device_ref)
+        rep = repack_esp(args.base_esp_tar, args.turnipmetal_addon, args.out_dir, args.device_ref, args.perf_guard_entry)
     else:
         rep = repack_bootimg(args.base_boot_img, args.turnipmetal_addon, args.out_dir, args.fat_backend)
 
