@@ -323,8 +323,73 @@ def build_builtin_shaders(host: MesonBuild, host_lib: Path, output: Path) -> Pat
     return hdr
 
 
-def build_llvm_libs(work: Path, cache: Path, sdk: str, clang: str, clangxx: str, ar: str, ranlib: str,
-                    tblgen: Path | None, ccache: str | None, jobs: str) -> tuple[Path, list[Path]]:
+def llvm_cache_stamp(sdk_ver: str) -> str:
+    """Compute a deterministic cache stamp for prebuilt arm64e LLVM static libraries + host tblgen."""
+    llvm_info = LOCK['llvm']
+    payload = {
+        'version': llvm_info['version'],
+        'sha256': sorted(llvm_info['sha256'].items()),
+        'sdk_version': sdk_ver,
+        'target': 'arm64e-apple-macos26.0',
+        'libraries': list(LLVM_LIBRARIES),
+        'schema': 1,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def try_load_llvm_cache(llvm_cache: Path | None, stamp: str) -> tuple[Path, Path, Path, list[Path]] | None:
+    """Return (tblgen, src_inc, build_inc, libs) if llvm_cache matches stamp and is complete."""
+    if not llvm_cache:
+        return None
+    ready = llvm_cache / '.ready'
+    if not ready.is_file() or ready.read_text().strip() != stamp:
+        return None
+    tblgen = llvm_cache / 'bin/llvm-tblgen'
+    src_inc = llvm_cache / 'src-include'
+    build_inc = llvm_cache / 'build-include'
+    libs = [llvm_cache / f'lib/libLLVM{n}.a' for n in LLVM_LIBRARIES]
+    if not tblgen.is_file():
+        return None
+    if not (src_inc / 'llvm/IR/Module.h').is_file():
+        return None
+    if not (build_inc / 'llvm/Config/llvm-config.h').is_file():
+        return None
+    if not all(p.is_file() and p.stat().st_size > 0 for p in libs):
+        return None
+    return tblgen, src_inc, build_inc, libs
+
+
+def stage_llvm_cache(llvm_cache: Path, stamp: str, tblgen: Path, src_inc: Path, build_inc: Path,
+                     libs: list[Path]) -> None:
+    """Populate a compact cache directory with only the headers, host tblgen, and 12 static libs."""
+    staging = llvm_cache.with_name(llvm_cache.name + '.tmp')
+    shutil.rmtree(staging, ignore_errors=True)
+    (staging / 'bin').mkdir(parents=True)
+    (staging / 'lib').mkdir(parents=True)
+    dst_tblgen = staging / 'bin/llvm-tblgen'
+    shutil.copy2(tblgen, dst_tblgen)
+    dst_tblgen.chmod(0o755)
+    for lib in libs:
+        shutil.copy2(lib, staging / 'lib' / lib.name)
+    shutil.copytree(src_inc / 'llvm', staging / 'src-include/llvm')
+    shutil.copytree(build_inc / 'llvm', staging / 'build-include/llvm')
+    (staging / '.ready').write_text(stamp + '\n')
+    shutil.rmtree(llvm_cache, ignore_errors=True)
+    staging.rename(llvm_cache)
+    total_mib = sum(p.stat().st_size for p in llvm_cache.rglob('*') if p.is_file()) / (1024 * 1024)
+    print(f'[llvm-cache] staged {llvm_cache} ({total_mib:.1f} MiB, stamp={stamp[:12]})', flush=True)
+
+
+def build_llvm_libs(work: Path, cache: Path, sdk: str, sdk_ver: str, clang: str, clangxx: str, ar: str, ranlib: str,
+                    tblgen: Path | None, ccache: str | None, jobs: str,
+                    llvm_cache: Path | None = None) -> tuple[Path, Path, list[Path]]:
+    stamp_key = llvm_cache_stamp(sdk_ver)
+    cached = try_load_llvm_cache(llvm_cache, stamp_key)
+    if cached is not None:
+        _, src_inc, build_inc, libs = cached
+        print(f'[llvm-cache] HIT ({stamp_key[:12]}) -> skipping LLVM 21 source build', flush=True)
+        return src_inc, build_inc, libs
+
     llvm_info = LOCK['llvm']
     src_root = work / 'llvm-src'
     for name, sha in llvm_info['sha256'].items():
@@ -420,10 +485,14 @@ def build_llvm_libs(work: Path, cache: Path, sdk: str, clang: str, clangxx: str,
         stamp.write_text(wanted)
     run('ninja', '-C', build, f'-j{jobs}', *('LLVM' + n for n in LLVM_LIBRARIES))
     libs = [build / f'lib/libLLVM{n}.a' for n in LLVM_LIBRARIES]
-    return src_root, libs
+    src_inc = src_root / 'llvm/include'
+    build_inc = build / 'include'
+    if llvm_cache is not None:
+        stage_llvm_cache(llvm_cache, stamp_key, tblgen, src_inc, build_inc, libs)
+    return src_inc, build_inc, libs
 
 
-def build_compiler_dylib(repo: Path, work: Path, llvm_src: Path, llvm_libs: list[Path],
+def build_compiler_dylib(repo: Path, work: Path, llvm_src_inc: Path, llvm_build_inc: Path, llvm_libs: list[Path],
                          turnip_lib: Path, turnip_flags: list[str], sdk: str, sdk_ver: str,
                          clangxx: str, ld: str, ccache: str | None, jobs: int) -> Path:
     objs_dir = work / 'compiler-objs'
@@ -432,8 +501,8 @@ def build_compiler_dylib(repo: Path, work: Path, llvm_src: Path, llvm_libs: list
         '-target', 'arm64e-apple-macos26.0', '-isysroot', sdk, '-fstack-protector-strong',
         '-std=c++20', '-O2', '-fno-rtti', '-fvisibility=hidden', '-Wall', '-Werror',
         *turnip_flags,
-        f'-isystem{llvm_src / "llvm/include"}',
-        f'-isystem{work / "llvm-build/include"}',
+        f'-isystem{llvm_src_inc}',
+        f'-isystem{llvm_build_inc}',
     ]
     sources = sorted((repo / 'compiler').glob('*.cpp'))
     cc = [ccache, clangxx] if ccache else [clangxx]
@@ -546,12 +615,14 @@ def main():
     parser.add_argument('--work', type=Path, required=True, help='scratch/cache build directory')
     parser.add_argument('--cache', type=Path, required=True, help='download cache directory')
     parser.add_argument('--out', type=Path, required=True, help='output directory for GPUBundles/ and JSON')
+    parser.add_argument('--llvm-cache', type=Path, default=None, help='optional compact prebuilt LLVM 21 cache directory')
     parser.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
     args = parser.parse_args()
 
     work = args.work.resolve()
     cache = args.cache.resolve()
     out = args.out.resolve()
+    llvm_cache = args.llvm_cache.resolve() if args.llvm_cache else None
     work.mkdir(parents=True, exist_ok=True)
     cache.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
@@ -603,9 +674,11 @@ def main():
     )
     adreno_lib = driver_build.archive(backend_out / 'driver/libadreno.a', vulkan=True)
 
-    llvm_src, llvm_libs = build_llvm_libs(work, cache, sdk, clang, clangxx, ar, ranlib, tblgen, ccache, jobs_s)
+    llvm_src_inc, llvm_build_inc, llvm_libs = build_llvm_libs(
+        work, cache, sdk, sdk_ver, clang, clangxx, ar, ranlib, tblgen, ccache, jobs_s, llvm_cache=llvm_cache,
+    )
     compiler_dylib = build_compiler_dylib(
-        repo, work, llvm_src, llvm_libs, turnip_lib, turnip_flags,
+        repo, work, llvm_src_inc, llvm_build_inc, llvm_libs, turnip_lib, turnip_flags,
         sdk, sdk_ver, clangxx, ld, ccache, args.jobs,
     )
 

@@ -58,6 +58,16 @@ on:
         required: false
         type: boolean
         default: true
+      turnipmetal_addon_url:
+        description: Optional URL to a built turnipmetal-a840.gpuaddon to merge into boot-turnipmetal.img and ESP bundle
+        required: false
+        type: string
+        default: ""
+      turnipmetal_addon_sha256:
+        description: Optional expected SHA-256 hex digest for turnipmetal_addon_url
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -518,6 +528,52 @@ jobs:
             ${{ runner.temp }}/esp-bundle/esp-manifest.json
           if-no-files-found: error
 
+      - name: Merge TurnipMetal GPU addon (opt-in)
+        if: ${{ inputs.turnipmetal_addon_url != '' }}
+        env:
+          TURNIPMETAL_ADDON_URL: ${{ inputs.turnipmetal_addon_url }}
+          TURNIPMETAL_ADDON_SHA256: ${{ inputs.turnipmetal_addon_sha256 }}
+          USE_MENU_UEFI: ${{ inputs.use_menu_uefi }}
+          DEVICE_REF: ${{ inputs.device_ref }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$TURNIPMETAL_ADDON_URL"
+          ADDON="$RUNNER_TEMP/turnipmetal-a840.gpuaddon"
+          OUT_DIR="$RUNNER_TEMP/turnipmetal-out"
+          rm -rf "$OUT_DIR" "$ADDON"
+          mkdir -p "$OUT_DIR"
+          curl -fsSL --retry 3 "$TURNIPMETAL_ADDON_URL" -o "$ADDON"
+          if [ -n "${TURNIPMETAL_ADDON_SHA256:-}" ]; then
+            GOT_SHA="$(shasum -a 256 "$ADDON" | awk '{print $1}')"
+            WANT_SHA="$(printf '%s' "$TURNIPMETAL_ADDON_SHA256" | tr '[:upper:]' '[:lower:]')"
+            if [ "$GOT_SHA" != "$WANT_SHA" ]; then
+              echo "::error::TurnipMetal addon SHA-256 mismatch: got $GOT_SHA, want $WANT_SHA"
+              exit 1
+            fi
+          fi
+          python3 tools/turnipmetal-iceland/merge-turnipmetal-payload.py repack-bootimg \
+            --base-boot-img "$WORK/boot/boot.img" \
+            --turnipmetal-addon "$ADDON" \
+            --out-dir "$OUT_DIR" \
+            --fat-backend auto
+          if [ "${USE_MENU_UEFI:-true}" != "false" ] && [ -f "$RUNNER_TEMP/iceland-esp-bundle.tar.gz" ]; then
+            python3 tools/turnipmetal-iceland/merge-turnipmetal-payload.py repack-esp \
+              --base-esp-tar "$RUNNER_TEMP/iceland-esp-bundle.tar.gz" \
+              --turnipmetal-addon "$ADDON" \
+              --out-dir "$OUT_DIR" \
+              --device-ref "$DEVICE_REF"
+          fi
+          ls -lh "$OUT_DIR"
+          cat "$OUT_DIR/SHA256SUMS.txt"
+
+      - name: Upload the TurnipMetal-merged boot image and ESP bundle
+        if: ${{ inputs.turnipmetal_addon_url != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iceland-boot-turnipmetal
+          path: ${{ runner.temp }}/turnipmetal-out/
+          if-no-files-found: error
+
       - name: Upload the boot image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -552,4 +608,4 @@ jobs:
         run: |
           rm -rf out/ipsw out/feeds device/.cache/firmware out/*/tree/.cache/firmware out/*/*/*/tree/.cache/firmware
           sudo rm -rf "$RUNNER_TEMP/osroot"
-          rm -rf "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/kernel-bundle.tar.gz" "$RUNNER_TEMP/osroot-template.tar.gz" "$RUNNER_TEMP/sm8550"
+          rm -rf "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/kernel-bundle.tar.gz" "$RUNNER_TEMP/osroot-template.tar.gz" "$RUNNER_TEMP/sm8550" "$RUNNER_TEMP/turnipmetal-a840.gpuaddon" "$RUNNER_TEMP/turnipmetal-out"

@@ -59,6 +59,25 @@ jobs:
           chmod 755 "$RUNNER_TEMP/glslang-pkg/bin/glslangValidator"
           echo "$RUNNER_TEMP/glslang-pkg/bin" >> "$GITHUB_PATH"
 
+      - name: Select Xcode 26.6 and report macOS toolchain
+        id: sdk
+        run: |
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          fi
+          SDK_VER="$(xcrun --sdk macosx --show-sdk-version)"
+          echo "sdk_ver=$SDK_VER" >> "$GITHUB_OUTPUT"
+          sw_vers
+          uname -m
+          xcodebuild -version
+          echo "SDK version: $SDK_VER"
+          xcrun clang --version | head -n 1
+          meson --version
+          ninja --version
+          cmake --version | head -n 1
+          which llvm-tblgen && llvm-tblgen --version | head -n 1 || true
+          df -h "$RUNNER_TEMP"
+
       - name: Cache TurnipMetal downloads and ccache
         uses: actions/cache@v4
         with:
@@ -69,24 +88,17 @@ jobs:
           restore-keys: |
             iceland-turnipmetal-v1-
 
-      - name: Run pack-gpu-addon unit tests
-        run: python3 tools/turnipmetal-iceland/test_pack_addon.py
+      - name: Cache prebuilt arm64e LLVM 21 static libs and host llvm-tblgen
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llvm21-prebuilt
+          key: iceland-llvm21-arm64e-v1-${{ hashFiles('tools/turnipmetal-iceland/sources.lock.json') }}-${{ steps.sdk.outputs.sdk_ver }}
 
-      - name: Select Xcode 26.6 and report macOS toolchain
+      - name: Run TurnipMetal host unit tests
         run: |
-          if [ -d /Applications/Xcode_26.6.app ]; then
-            sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
-          fi
-          sw_vers
-          uname -m
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
-          xcrun clang --version | head -n 1
-          meson --version
-          ninja --version
-          cmake --version | head -n 1
-          which llvm-tblgen && llvm-tblgen --version | head -n 1 || true
-          df -h "$RUNNER_TEMP"
+          python3 tools/turnipmetal-iceland/test_pack_addon.py
+          python3 tools/turnipmetal-iceland/test_merge_payload.py
+          python3 tools/turnipmetal-iceland/test_llvm_cache.py
 
       - name: Build TurnipMetal.bundle + NativeAdrenoMetal.bundle + libAdrenoCompiler.dylib
         env:
@@ -97,6 +109,7 @@ jobs:
           python3 tools/turnipmetal-iceland/build-macos-native.py \
             --work "$RUNNER_TEMP/tm-work" \
             --cache "$RUNNER_TEMP/tm-cache" \
+            --llvm-cache "$RUNNER_TEMP/llvm21-prebuilt" \
             --out "$RUNNER_TEMP/tm-out" \
             --jobs "$(sysctl -n hw.ncpu)"
 
