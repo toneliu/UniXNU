@@ -5,7 +5,10 @@ on:
     branches:
       - feat/iceland-phase3-unified
     paths:
-      - tools/turnipmetal-iceland/**
+      - tools/turnipmetal-iceland/sources.lock.json
+      - tools/turnipmetal-iceland/libvulkan_freedreno_stub.c
+      - tools/turnipmetal-iceland/build-macos-native.py
+      - tools/turnipmetal-iceland/pack-gpu-addon.py
       - .github/workflows/build-iceland-turnipmetal.yml
   workflow_dispatch:
     inputs:
